@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.2.7
+
+Needs sicompass-sdk 0.9.18.
+
+- CSS motion in styled lists: `@keyframes`, `animation` and `transition`, with
+  `opacity` and `transform` (translate, scale and rotate). Only paint changes, so
+  the layout and what a screen reader reads stay put. Moving parts are drawn in
+  layers clipped to the list.
+- A reduce motion setting (`reduceMotion`), shared like the other accessibility
+  settings. It holds every animation still.
+- Canvas dashboards, for games from plugins. An interactive provider that answers
+  `canvas_spec` is drawn as a canvas instead of a grid of cells: sprites (turned,
+  tinted, mirrored), rounded rectangles, lines and text, letterboxed or filling the
+  window. Keys reach it going down (with the repeat flag) and coming up, the mouse
+  in the canvas's own units, and a window that loses focus lets go of every key.
+  Ctrl+C twice leaves, and a slow frame keeps the last one on screen.
+- Sound for a canvas: clips mixed in software on one stream, 16 voices with gain
+  and pan, so a game can be played by ear. It stays silent where there is no audio
+  device.
+- A screen reader finds the canvas's description, and what the game says is
+  announced.
+
 ## 0.2.6
 
 - The window controls (minimize, maximize and close) are as tall as the header line
