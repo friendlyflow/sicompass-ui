@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.8
+
+- The window draws only when something changed: a key, the mouse, a program's news, something moving, the caret blinking, and at least once a second. In between it sleeps until input comes, so an idle window uses next to no processor time. While anything happens it keeps 60 frames a second, and a dashboard or a game draws every frame as before.
+
 ## 0.2.7
 
 Needs sicompass-sdk 0.9.18.
