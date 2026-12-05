@@ -120,6 +120,7 @@ mode-scroll = scroll mode
 mode-scroll-search = scroll search mode
 mode-input-search = input search mode
 mode-dashboard = dashboard mode
+canvas-leave-hint = press Ctrl+C twice to leave
 mode-meta = meta mode
 mode-timeline = timeline mode
 mode-manual = beginner's manual mode

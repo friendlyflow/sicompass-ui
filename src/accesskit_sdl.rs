@@ -578,6 +578,12 @@ fn focus_is_password(renderer: &AppRenderer) -> bool {
 }
 
 pub(crate) fn current_element(renderer: &AppRenderer) -> (String, String) {
+    // A canvas is one picture: the screen reader finds what the game says is on it.
+    if let Some(run) = renderer.canvas.as_ref()
+        && renderer.coordinate == crate::app_state::Coordinate::Dashboard
+    {
+        return (run.description.clone(), run.description.clone());
+    }
     if renderer.search_found_nothing() {
         // A walk still looking may yet find one.
         let none = if crate::live_search::status(renderer)

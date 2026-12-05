@@ -1705,27 +1705,37 @@ pub fn forward_dashboard_mouse(r: &mut AppRenderer) {
     if !crate::pointer::dashboard_takes_mouse(r) {
         return;
     }
+    use crate::pointer::{Button, DashboardMouseKind as K};
+    use sicompass_sdk::{DashboardMouseButton as B, DashboardMouseKind as SK};
+    let kind_of = |kind: K| match kind {
+        K::Press => SK::Press,
+        K::Release => SK::Release,
+        K::Motion => SK::Motion,
+        K::WheelUp => SK::WheelUp,
+        K::WheelDown => SK::WheelDown,
+    };
+    let button_of = |button: Option<Button>| match button {
+        Some(Button::Left) => Some(B::Left),
+        Some(Button::Middle) => Some(B::Middle),
+        _ => None,
+    };
+    // A canvas's grid is one pixel a cell from the top of the window, so a cell is
+    // where the pointer was. The canvas places it in its own units.
+    if let Some(run) = r.canvas.as_mut() {
+        for (kind, button, col, row) in events {
+            run.mouse(kind_of(kind), button_of(button), col as f32 + 0.5, row as f32 + 0.5);
+        }
+        return;
+    }
     let (ctrl, shift, alt) = crate::pointer::modifiers_held();
     let Some(p) = get_active_provider(r) else {
         return;
     };
     let mut used = false;
     for (kind, button, col, row) in events {
-        use crate::pointer::{Button, DashboardMouseKind as K};
-        use sicompass_sdk::{DashboardMouseButton as B, DashboardMouseKind as SK};
         let event = sicompass_sdk::DashboardMouse {
-            kind: match kind {
-                K::Press => SK::Press,
-                K::Release => SK::Release,
-                K::Motion => SK::Motion,
-                K::WheelUp => SK::WheelUp,
-                K::WheelDown => SK::WheelDown,
-            },
-            button: match button {
-                Some(Button::Left) => Some(B::Left),
-                Some(Button::Middle) => Some(B::Middle),
-                _ => None,
-            },
+            kind: kind_of(kind),
+            button: button_of(button),
             col,
             row,
             ctrl,

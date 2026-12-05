@@ -2366,9 +2366,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "sicompass-sdk"
-version = "0.9.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "669002bc5a11d8fcf095624f87baf961ab3648e5b8900229a97494495e7df13f"
+version = "0.9.18"
 dependencies = [
  "async-trait",
  "fluent",

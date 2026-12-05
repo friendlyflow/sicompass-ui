@@ -4712,6 +4712,10 @@ pub fn handle_input(r: &mut AppRenderer, text: &str) {
     // provider verbatim. The provider also receives a separate `dashboard_key`
     // for the underlying keysym; printable bytes flow through here.
     if r.coordinate == Coordinate::Dashboard && active_dashboard_is_interactive(r) {
+        // A canvas had the key itself, as a key down.
+        if r.canvas.is_some() {
+            return;
+        }
         if let Some(p) = crate::provider::get_active_provider(r) {
             p.dashboard_text(text);
         }
@@ -7658,6 +7662,76 @@ pub(crate) fn active_dashboard_is_interactive(r: &AppRenderer) -> bool {
             .unwrap_or(false)
 }
 
+/// True while the active dashboard is a canvas the provider draws
+/// (`sicompass_sdk::canvas`) rather than a cell grid.
+pub(crate) fn active_canvas(r: &AppRenderer) -> bool {
+    r.coordinate == Coordinate::Dashboard && r.canvas.is_some()
+}
+
+/// Ask the active provider whether its dashboard is a canvas, once per visit, on
+/// the visit's first frame: a tab switch starts a new visit without entering the
+/// dashboard again. A canvas is announced with what it shows and how to leave it,
+/// since every key now goes to the game.
+pub fn ensure_canvas(r: &mut AppRenderer) {
+    if r.canvas_asked {
+        return;
+    }
+    r.canvas_asked = true;
+    let Some(spec) = crate::provider::get_active_provider(r).and_then(|p| p.canvas_spec()) else {
+        return;
+    };
+    match crate::canvas::CanvasRun::new(spec) {
+        Ok(run) => {
+            crate::shortcuts::register_translations();
+            let hint = sicompass_sdk::localize::t("canvas-leave-hint");
+            let context = if run.description.is_empty() {
+                hint
+            } else {
+                format!("{}. {hint}", run.description)
+            };
+            r.canvas = Some(run);
+            r.speak_mode_change(Some(context));
+        }
+        Err(e) => {
+            tracing::warn!("canvas: {e}");
+            r.error_message = e;
+        }
+    }
+}
+
+/// One frame of the canvas: tell its provider what happened since the last, in
+/// `area` (physical pixels), and act on the frame it gives back: its words are
+/// said and its `leave` leaves. `false` once there is no canvas left to draw.
+pub fn canvas_step(
+    r: &mut AppRenderer,
+    area: [f32; 4],
+    palette: sicompass_sdk::DashboardPalette,
+    now_ms: u64,
+) -> bool {
+    let reduce_motion = r.reduce_motion;
+    let px_per_pt = r.hit_map.px_per_pt;
+    let Some(run) = r.canvas.as_mut() else {
+        return false;
+    };
+    let lb = crate::canvas::letterbox(area, run.size, px_per_pt);
+    let Some(input) = run.input(now_ms, lb, palette, reduce_motion) else {
+        return true;
+    };
+    let frame = crate::provider::get_active_provider(r).and_then(|p| p.canvas_frame(input));
+    let Some(run) = r.canvas.as_mut() else {
+        return false;
+    };
+    let asked = run.take(frame);
+    if let Some(line) = asked.announce {
+        r.announce_provider_line(line);
+    }
+    if asked.leave {
+        handle_dashboard_leave(r);
+        return false;
+    }
+    true
+}
+
 /// Manual `d`-keypress entry into the dashboard. Honors
 /// [`Provider::manual_dashboard_entry_allowed`] so providers like the
 /// terminal (which can only be cleanly exited via the program emitting
@@ -7713,6 +7787,9 @@ pub fn enter_dashboard_for_active(r: &mut AppRenderer) {
             };
             p.set_dashboard_entry(&entry);
             p.enter_dashboard();
+            // Asked again on the first frame, see `ensure_canvas`.
+            r.canvas = None;
+            r.canvas_asked = false;
             r.previous_coordinate = r.coordinate;
             r.coordinate = Coordinate::Dashboard;
             r.dashboard_cell_size = (0, 0);
@@ -7745,6 +7822,9 @@ pub fn handle_dashboard_leave(r: &mut AppRenderer) {
         }
         r.dashboard_cell_size = (0, 0);
     }
+    // Dropping the run stops its sounds.
+    r.canvas = None;
+    r.canvas_asked = false;
     r.dashboard_last_ctrl_c = 0;
     if r.video_open.take().is_some() {
         r.video_request = Some(crate::video::Request::Stop);

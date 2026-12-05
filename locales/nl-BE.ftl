@@ -117,6 +117,7 @@ mode-scroll = scrolmodus
 mode-scroll-search = scrolzoekmodus
 mode-input-search = invoerzoekmodus
 mode-dashboard = dashboardmodus
+canvas-leave-hint = druk twee keer op Ctrl+C om te verlaten
 mode-meta = metamodus
 mode-timeline = tijdlijnmodus
 mode-manual = beginnershandleidingmodus

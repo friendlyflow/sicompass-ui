@@ -117,6 +117,7 @@ mode-scroll = Scroll-Modus
 mode-scroll-search = Scroll-Suchmodus
 mode-input-search = Eingabe-Suchmodus
 mode-dashboard = Dashboard-Modus
+canvas-leave-hint = zweimal Strg+C drücken zum Verlassen
 mode-meta = Meta-Modus
 mode-timeline = Verlaufsmodus
 mode-manual = Anfängerhandbuchmodus

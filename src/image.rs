@@ -34,7 +34,13 @@ const MAX_CACHED_IMAGES: usize = 96;
 /// How many pictures one frame can draw, which the vertex buffer is sized for.
 const MAX_DRAWS: usize = 160;
 const VERTS_PER_QUAD: usize = 6;
-const MAX_IMAGE_VERTICES: usize = MAX_DRAWS * VERTS_PER_QUAD;
+/// Room for a canvas's sprites as well: quads of one texture after each other are one
+/// draw, so a field of a thousand stars is a handful of draws.
+const MAX_IMAGE_VERTICES: usize = 4096 * VERTS_PER_QUAD;
+/// The `class` of a canvas sprite's texture, scaled smoothly or kept sharp. Never a
+/// size class a picture asks for.
+const SPRITE_SMOOTH: u32 = u32::MAX;
+const SPRITE_SHARP: u32 = u32::MAX - 1;
 /// Textures uploaded to the GPU in one frame. Decoding is on other threads, but the
 /// upload is not, so a screen of photos arrives over a few frames instead of stalling one.
 const UPLOADS_PER_FRAME: usize = 4;
@@ -730,6 +736,99 @@ impl ImageRenderer {
         true
     }
 
+    /// Draw a canvas sprite: `pixels` (RGBA, `size` pixels) uploaded under `key` the
+    /// first time and kept while it is drawn, into the quad `corners` (top left, top
+    /// right, bottom right, bottom left, in screen pixels), from the part `uv` (`[u0,
+    /// v0, u1, v1]`) of it, tinted by `tint`. Quads of one sprite after each other are
+    /// one draw. Returns whether it was drawn.
+    ///
+    /// # Safety
+    ///
+    /// The device this was made on must still be alive, and no other thread may be using its graphics queue.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn prepare_sprite(
+        &mut self,
+        key: &str,
+        size: (u32, u32),
+        pixels: &[u8],
+        smooth: bool,
+        corners: [[f32; 2]; 4],
+        uv: [f32; 4],
+        tint: [f32; 4],
+    ) -> bool {
+        unsafe {
+            if self.vertices.len() + VERTS_PER_QUAD > MAX_IMAGE_VERTICES {
+                return false;
+            }
+            let class = if smooth { SPRITE_SMOOTH } else { SPRITE_SHARP };
+            let found = self.cache.iter().position(|slot| {
+                slot.as_ref()
+                    .is_some_and(|t| t.path == key && t.class == class)
+            });
+            let slot = match found {
+                Some(slot) => slot,
+                None => {
+                    let Some(slot) = self.find_free_slot_for_upload() else {
+                        return false;
+                    };
+                    if let Some(old) = self.cache[slot].take() {
+                        self.destroy_texture(old);
+                    }
+                    match self.upload_rgba_filtered(key, class, size.0, size.1, pixels, smooth) {
+                        Ok(tex) => {
+                            self.bind_slot(slot, &tex);
+                            self.cache[slot] = Some(tex);
+                            slot
+                        }
+                        Err(e) => {
+                            eprintln!("sicompass: sprite upload failed for '{key}': {e}");
+                            return false;
+                        }
+                    }
+                }
+            };
+            if let Some(tex) = self.cache[slot].as_mut() {
+                tex.last_used_frame = self.current_frame;
+            }
+            let [u0, v0, u1, v1] = uv;
+            let [tl, tr, br, bl] = corners;
+            let vertex_offset = self.vertices.len() as u32;
+            for (pos, tex_coord) in [
+                (tl, [u0, v0]),
+                (tr, [u1, v0]),
+                (br, [u1, v1]),
+                (tl, [u0, v0]),
+                (br, [u1, v1]),
+                (bl, [u0, v1]),
+            ] {
+                self.vertices.push(ImageVertex {
+                    pos,
+                    tex_coord,
+                    tint,
+                });
+            }
+            let full = self.draws.len() >= MAX_DRAWS;
+            match self.draws.last_mut() {
+                Some(last)
+                    if last.slot == slot
+                        && last.vertex_offset + last.vertex_count == vertex_offset =>
+                {
+                    last.vertex_count += VERTS_PER_QUAD as u32;
+                }
+                _ if full => {
+                    self.vertices.truncate(vertex_offset as usize);
+                    return false;
+                }
+                _ => self.draws.push(ImageDraw {
+                    slot,
+                    vertex_offset,
+                    vertex_count: VERTS_PER_QUAD as u32,
+                }),
+            }
+            true
+        }
+    }
+
     /// Show `frame` as the playing video's picture. The texture is made when the first
     /// frame arrives, and written over for each after it.
     ///
@@ -979,6 +1078,20 @@ impl ImageRenderer {
         height: u32,
         pixel_bytes: &[u8],
     ) -> Result<CachedTexture, SiError> {
+        unsafe { self.upload_rgba_filtered(path, class, width, height, pixel_bytes, true) }
+    }
+
+    /// [`Self::upload_rgba`], scaled smoothly or, with `smooth` false, by the nearest
+    /// pixel, which keeps pixel art sharp.
+    unsafe fn upload_rgba_filtered(
+        &self,
+        path: &str,
+        class: u32,
+        width: u32,
+        height: u32,
+        pixel_bytes: &[u8],
+        smooth: bool,
+    ) -> Result<CachedTexture, SiError> {
         unsafe {
             // Staging buffer
             let buf_size = pixel_bytes.len() as vk::DeviceSize;
@@ -1058,10 +1171,15 @@ impl ImageRenderer {
                 );
             let view = self.device.create_image_view(&view_info, None)?;
 
-            // Sampler (linear filter, clamp to edge)
+            // Sampler (linear filter, or nearest for a sharp sprite, clamp to edge)
+            let filter = if smooth {
+                vk::Filter::LINEAR
+            } else {
+                vk::Filter::NEAREST
+            };
             let sampler_info = vk::SamplerCreateInfo::default()
-                .mag_filter(vk::Filter::LINEAR)
-                .min_filter(vk::Filter::LINEAR)
+                .mag_filter(filter)
+                .min_filter(filter)
                 .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
                 .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
                 .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)

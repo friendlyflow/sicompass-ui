@@ -143,6 +143,33 @@ field's caret stops, the dashboard's cells). A new thing drawn that a click
 should reach needs a region there. Tests fill the map by hand
 (`pointer_tests.rs`).
 
+## Architecture: the canvas (games)
+
+An `Interactive` provider that answers `canvas_spec` is drawn as a canvas instead
+of a cell grid (`sicompass_sdk::canvas`). `canvas.rs` holds one visit's state
+(`CanvasRun`: the sprites, the events and keys held since the last frame, the
+last frame, the letterbox) and draws its operations in layers clipped to the
+letterbox, so text after a sprite stays on top. `sound.rs` mixes its clips in
+software on one SDL playback stream, 16 voices with gain and pan.
+
+- It is asked for once a visit, on the visit's first frame
+  (`handlers::ensure_canvas`), because a tab switch starts a new visit without
+  entering the dashboard. Leaving drops the run, which stops its sounds.
+- A frame is `handlers::canvas_step`, the part with no window, which the tests
+  drive (`canvas_tests.rs`). A provider answers `None` when its frame is not
+  ready (a plugin process still drawing the last), and the last one stays on
+  screen. The app keeps asking until a frame comes, even after an idle one.
+- Keys: the shortcuts' dashboard fast path keeps double Ctrl+C and the tab keys,
+  and queues every other key as a key down with its repeat flag
+  (`AppRenderer::key_repeat`, set by the event loop). Key ups come from the
+  event loop (`shortcuts::canvas_key_up`), only for keys the canvas saw go down,
+  and losing the window lets go of them all. Typed text does not reach it.
+- The mouse: the grid is one pixel a cell from the window's top, and
+  `forward_dashboard_mouse` hands the canvas pixels, which the letterbox turns
+  into canvas units.
+- The screen reader finds the canvas's description
+  (`accesskit_sdl::current_element`).
+
 ## Code Style
 
 Follow standard Rust idioms. Use `#[allow(...)]` sparingly and only when

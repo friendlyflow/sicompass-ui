@@ -885,6 +885,14 @@ pub struct AppRenderer {
     /// A plain `t` the provider declines opens the tab switcher only when this
     /// is false.
     pub dashboard_has_caret: bool,
+    /// The canvas the active provider draws in place of the cell grid, on this visit
+    /// to its dashboard (`sicompass_sdk::canvas`).
+    pub canvas: Option<crate::canvas::CanvasRun>,
+    /// Whether the provider was asked for a canvas on this visit. It is asked once,
+    /// on the visit's first frame.
+    pub canvas_asked: bool,
+    /// The key being handled is one the keyboard repeats, which a canvas is told.
+    pub key_repeat: bool,
 
     // ---- Keypress timing (for double-tap detection) ------------------------
     pub last_keypress_time: u64,
@@ -1332,6 +1340,9 @@ impl AppRenderer {
             dashboard_cell_size: (0, 0),
             dashboard_last_ctrl_c: 0,
             dashboard_has_caret: false,
+            canvas: None,
+            canvas_asked: false,
+            key_repeat: false,
             last_keypress_time: 0,
             search_string: String::new(),
             search_origin_id: IdArray::new(),
@@ -1562,6 +1573,8 @@ impl AppRenderer {
         self.dashboard_cell_size = (0, 0);
         self.dashboard_last_ctrl_c = 0;
         self.dashboard_has_caret = false;
+        self.canvas = None;
+        self.canvas_asked = false;
     }
 
     /// Rebuild the active tab's saved provider FFON tree (for the cold-start

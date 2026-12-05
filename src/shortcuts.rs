@@ -2969,7 +2969,7 @@ pub fn dispatch_key(r: &mut AppRenderer, keycode: Option<Keycode>, keymod: Mod) 
         // access) and hands the text to `dashboard_paste`, which brackets it
         // when the program has bracketed-paste mode enabled. Plain Ctrl+V
         // keeps falling through to `dashboard_key` as the literal 0x16 byte.
-        if ctrl && shift && k == Keycode::V {
+        if ctrl && shift && k == Keycode::V && r.canvas.is_none() {
             if let Some(text) = handlers::sdl_get_clipboard()
                 && let Some(p) = crate::provider::get_active_provider(r)
             {
@@ -3025,6 +3025,15 @@ pub fn dispatch_key(r: &mut AppRenderer, keycode: Option<Keycode>, keymod: Mod) 
         // chords, which belong to the app here as Ctrl+Shift+V does above.
         if is_reserved_dashboard_tab_key(k, ctrl, shift, alt) {
             dispatch_table(r, k, ctrl, shift);
+            return false;
+        }
+        // A canvas gets every other key as it goes down, and later as it comes up
+        // (`canvas_key_up`), for a game that moves while a key is held.
+        let repeat = r.key_repeat;
+        if let Some(run) = r.canvas.as_mut() {
+            if let Some(keysym) = sdl_keycode_to_dashboard_keysym(k) {
+                run.key_down(keysym, (ctrl, shift, alt), repeat);
+            }
             return false;
         }
         let mut consumed = false;
@@ -3314,6 +3323,19 @@ pub fn hints_for(r: &AppRenderer) -> Vec<String> {
 /// Translate an SDL keycode into the SDK-side keysym a provider sees in
 /// interactive-dashboard mode. Returns `None` for keys we don't want to
 /// surface (modifier keys, lock keys, …).
+/// A key let go while a canvas shows.
+pub fn canvas_key_up(r: &mut AppRenderer, keycode: Option<Keycode>) {
+    if r.coordinate != Coordinate::Dashboard {
+        return;
+    }
+    if let (Some(run), Some(keysym)) = (
+        r.canvas.as_mut(),
+        keycode.and_then(sdl_keycode_to_dashboard_keysym),
+    ) {
+        run.key_up(keysym);
+    }
+}
+
 fn sdl_keycode_to_dashboard_keysym(k: Keycode) -> Option<sicompass_sdk::DashboardKeysym> {
     use sicompass_sdk::DashboardKeysym as K;
     let s = match k {

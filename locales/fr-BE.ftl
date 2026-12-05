@@ -117,6 +117,7 @@ mode-scroll = mode défilement
 mode-scroll-search = mode recherche défilement
 mode-input-search = mode recherche saisie
 mode-dashboard = mode tableau de bord
+canvas-leave-hint = appuyez deux fois sur Ctrl+C pour quitter
 mode-meta = mode méta
 mode-timeline = mode chronologie
 mode-manual = mode manuel du débutant

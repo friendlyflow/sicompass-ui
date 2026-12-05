@@ -197,6 +197,7 @@ pub fn main_loop(app: &mut AppState) {
                     keycode,
                     keymod,
                     window_id,
+                    repeat,
                     ..
                 } => {
                     if window_id != app.window.id() {
@@ -209,7 +210,9 @@ pub fn main_loop(app: &mut AppState) {
                         coord = ?app.renderer.coordinate,
                         "keydown"
                     );
+                    app.renderer.key_repeat = repeat;
                     handle_keydown(app, keycode, keymod);
+                    app.renderer.key_repeat = false;
                     // Enable/disable SDL text input based on new mode (mirrors C view.c).
                     if is_insert_mode(app.renderer.coordinate) {
                         app._video.text_input().start(&app.window);
@@ -224,6 +227,7 @@ pub fn main_loop(app: &mut AppState) {
                     if window_id != app.window.id() {
                         continue;
                     }
+                    crate::shortcuts::canvas_key_up(&mut app.renderer, keycode);
                     // Releasing Ctrl commits the held MRU tab switcher (VS Code
                     // style). No-op in every other mode / for the sticky `t`
                     // palette, which commits on Enter instead.
@@ -282,10 +286,18 @@ pub fn main_loop(app: &mut AppState) {
                             if let Some(adapter) = app.accesskit_adapter.as_mut() {
                                 adapter.update_window_focus(true);
                             }
+                            if let Some(run) = app.renderer.canvas.as_mut() {
+                                run.focus(true);
+                            }
                         }
                         WindowEvent::FocusLost => {
                             if let Some(adapter) = app.accesskit_adapter.as_mut() {
                                 adapter.update_window_focus(false);
+                            }
+                            // The key ups will not come: a game must not keep
+                            // running left with a key it thinks is held.
+                            if let Some(run) = app.renderer.canvas.as_mut() {
+                                run.focus(false);
                             }
                         }
                         _ => {}
@@ -940,6 +952,74 @@ fn strip_for_insert_line(raw: &str) -> String {
     sicompass_sdk::tags::strip_tags(&out)
 }
 
+/// One frame of a canvas dashboard (`crate::canvas`): ask the provider for its
+/// next frame, act on what it asked, then draw the header and the last frame it
+/// gave, in its letterbox below the header.
+#[allow(clippy::too_many_arguments)]
+fn draw_canvas_dashboard(
+    app: &mut AppState,
+    header: &str,
+    p: &crate::app_state::ColorPalette,
+    header_h: f32,
+    header_baseline: f32,
+    scale: f32,
+    text_x: f32,
+    win_w: f32,
+    win_h: f32,
+) {
+    let area = [0.0, header_h + 1.0, win_w, (win_h - header_h - 1.0).max(1.0)];
+    let palette = sicompass_sdk::DashboardPalette {
+        background: p.background,
+        text: p.text,
+        header_sep: p.header_sep,
+        selected: p.selected,
+        ext_search: p.ext_search,
+        scroll_search: p.scroll_search,
+        error: p.error,
+    };
+    if let Some(run) = app.renderer.canvas.as_mut() {
+        run.open_sound(Some(&app._sdl));
+    }
+    let now = crate::handlers::sdl_ticks();
+    if !crate::handlers::canvas_step(&mut app.renderer, area, palette, now) {
+        return;
+    }
+
+    // The mouse: a cell is a pixel, see `forward_dashboard_mouse`.
+    app.renderer.hit_map.grid = Some(crate::pointer::CellGrid {
+        top: 0.0,
+        cell_w: 1.0,
+        cell_h: 1.0,
+        cols: win_w.clamp(1.0, f32::from(u16::MAX)) as u16,
+        rows: win_h.clamp(1.0, f32::from(u16::MAX)) as u16,
+    });
+    app.renderer.hit_map.push(
+        crate::pointer::Rect::new(0.0, 0.0, win_w, header_h),
+        crate::pointer::Hit::Header,
+    );
+
+    let Some(fr) = app.font_renderer.as_mut() else {
+        return;
+    };
+    fr.begin_text_rendering();
+    let (line_px, font_ascender) = (fr.line_height, fr.ascender);
+    if let Some(rr) = app.rect_renderer.as_mut() {
+        rr.begin_rect_rendering();
+        rr.prepare_rectangle(0.0, header_h, win_w, 1.0, p.header_sep, 0.0);
+    }
+    if let Some(ir) = app.image_renderer.as_mut() {
+        ir.begin_image_rendering();
+    }
+    if let Some(fr) = app.font_renderer.as_mut() {
+        fr.prepare_text_for_rendering(header, text_x, header_baseline, scale, p.text);
+    }
+    // Out of the renderer while it draws, which borrows the whole app.
+    if let Some(run) = app.renderer.canvas.take() {
+        crate::canvas::draw(app, &run, line_px, font_ascender);
+        app.renderer.canvas = Some(run);
+    }
+}
+
 fn update_view(app: &mut AppState) {
     // Speak any error that reached the header since the last frame. Done once
     // here, before the header is drawn, so every error path is covered.
@@ -1303,6 +1383,13 @@ fn update_view(app: &mut AppState) {
         let is_interactive = crate::handlers::active_dashboard_is_interactive(&app.renderer);
 
         if is_interactive {
+            crate::handlers::ensure_canvas(&mut app.renderer);
+        }
+        if is_interactive && app.renderer.canvas.is_some() {
+            let header_h = line_height as f32 + top_offset;
+            let header_baseline = (ascender * scale + crate::text::TEXT_PADDING) + top_offset;
+            draw_canvas_dashboard(app, &header, &p, header_h, header_baseline, scale, text_x, win_w, win_h);
+        } else if is_interactive {
             let cell_w = em_width.max(1.0);
             let cell_h = line_height.max(1) as f32;
             let header_h = line_height as f32 + top_offset;
