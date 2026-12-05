@@ -20,6 +20,11 @@ impl CaretState {
         }
     }
 
+    /// When the next [`CaretState::update`] blinks it.
+    pub fn next_toggle_ms(&self) -> u64 {
+        self.last_toggle_ms + Self::BLINK_INTERVAL_MS
+    }
+
     pub fn reset(&mut self, now_ms: u64) {
         self.visible = true;
         self.last_toggle_ms = now_ms;

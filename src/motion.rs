@@ -433,8 +433,12 @@ pub fn parse_transform<'i>(input: &mut CssParser<'i, '_>) -> ValueResult<'i, Tra
                     };
                     TransformFn::Translate(x, y)
                 }
-                "translatex" => TransformFn::Translate(parse_translate_length(args)?, Length::Px(0.0)),
-                "translatey" => TransformFn::Translate(Length::Px(0.0), parse_translate_length(args)?),
+                "translatex" => {
+                    TransformFn::Translate(parse_translate_length(args)?, Length::Px(0.0))
+                }
+                "translatey" => {
+                    TransformFn::Translate(Length::Px(0.0), parse_translate_length(args)?)
+                }
                 "scale" => {
                     let x = parse_factor(args)?;
                     let y = if comma(args) { parse_factor(args)? } else { x };
@@ -460,7 +464,10 @@ pub fn parse_opacity<'i>(input: &mut CssParser<'i, '_>) -> ValueResult<'i, f32> 
 }
 
 fn parse_iterations<'i>(input: &mut CssParser<'i, '_>) -> ValueResult<'i, Iterations> {
-    if input.try_parse(|i| i.expect_ident_matching("infinite")).is_ok() {
+    if input
+        .try_parse(|i| i.expect_ident_matching("infinite"))
+        .is_ok()
+    {
         return Ok(Iterations::Infinite);
     }
     let location = input.current_source_location();
@@ -513,11 +520,13 @@ pub fn parse_list<'i, T>(
 /// `animation-name`: `none` is no animation.
 pub fn parse_animation_names<'i>(input: &mut CssParser<'i, '_>) -> ValueResult<'i, Vec<String>> {
     let names = parse_list(input, parse_name)?;
-    Ok(if names.len() == 1 && names[0].eq_ignore_ascii_case("none") {
-        Vec::new()
-    } else {
-        names
-    })
+    Ok(
+        if names.len() == 1 && names[0].eq_ignore_ascii_case("none") {
+            Vec::new()
+        } else {
+            names
+        },
+    )
 }
 
 pub fn parse_times<'i>(input: &mut CssParser<'i, '_>) -> ValueResult<'i, Vec<f32>> {
@@ -568,7 +577,10 @@ pub fn parse_animation<'i>(input: &mut CssParser<'i, '_>) -> ValueResult<'i, Ani
             }) {
                 fill = Some(f);
             } else if one
-                .try_parse(|i| i.expect_ident_matching("running").or(i.expect_ident_matching("paused")))
+                .try_parse(|i| {
+                    i.expect_ident_matching("running")
+                        .or(i.expect_ident_matching("paused"))
+                })
                 .is_ok()
             {
                 // `animation-play-state`: everything here runs.
@@ -587,8 +599,12 @@ pub fn parse_animation<'i>(input: &mut CssParser<'i, '_>) -> ValueResult<'i, Ani
         lists.durations.push(times.first().copied().unwrap_or(0.0));
         lists.delays.push(times.get(1).copied().unwrap_or(0.0));
         lists.timings.push(timing.unwrap_or(EASE));
-        lists.iterations.push(iterations.unwrap_or(Iterations::Count(1.0)));
-        lists.directions.push(direction.unwrap_or(Direction::Normal));
+        lists
+            .iterations
+            .push(iterations.unwrap_or(Iterations::Count(1.0)));
+        lists
+            .directions
+            .push(direction.unwrap_or(Direction::Normal));
         lists.fill_modes.push(fill.unwrap_or(FillMode::None));
     }
     Ok(lists)
@@ -641,7 +657,9 @@ pub fn parse_transition<'i>(input: &mut CssParser<'i, '_>) -> ValueResult<'i, Tr
         Ok((property, times, timing))
     })?;
     for (property, times, timing) in parts {
-        lists.properties.push(property.unwrap_or(TransitionProperty::All));
+        lists
+            .properties
+            .push(property.unwrap_or(TransitionProperty::All));
         lists.durations.push(times.first().copied().unwrap_or(0.0));
         lists.delays.push(times.get(1).copied().unwrap_or(0.0));
         lists.timings.push(timing.unwrap_or(EASE));
@@ -801,7 +819,9 @@ fn identity_of(f: &Resolved) -> Resolved {
 pub fn lerp_transform(a: &[Resolved], b: &[Resolved], t: f32) -> Vec<Resolved> {
     let n = a.len().max(b.len());
     let pad = |list: &[Resolved], other: &[Resolved], i: usize| {
-        list.get(i).copied().unwrap_or_else(|| identity_of(&other[i]))
+        list.get(i)
+            .copied()
+            .unwrap_or_else(|| identity_of(&other[i]))
     };
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
@@ -870,7 +890,9 @@ fn keyframe_value(
 ) -> Option<Value> {
     Some(match what {
         Animatable::Opacity => Value::Number(values.opacity?.clamp(0.0, 1.0)),
-        Animatable::Transform => Value::Transform(resolve(values.transform.as_ref()?, size.0, size.1, cx)),
+        Animatable::Transform => {
+            Value::Transform(resolve(values.transform.as_ref()?, size.0, size.1, cx))
+        }
         Animatable::Color => Value::Color(values.color?),
         Animatable::Background => Value::Color(values.background?),
         Animatable::BorderColor => Value::Color(values.border_color?),
@@ -897,7 +919,9 @@ pub fn apply_keyframes(
         let mut stops: Vec<(f32, Value, Option<Timing>)> = keyframes
             .frames
             .iter()
-            .filter_map(|f| keyframe_value(&f.values, what, size, cx).map(|v| (f.offset, v, f.timing)))
+            .filter_map(|f| {
+                keyframe_value(&f.values, what, size, cx).map(|v| (f.offset, v, f.timing))
+            })
             .collect();
         if stops.first().is_none_or(|s| s.0 > 0.0) {
             stops.insert(0, (0.0, start.clone(), None));
@@ -908,10 +932,18 @@ pub fn apply_keyframes(
         let i = stops
             .windows(2)
             .position(|w| progress >= w[0].0 && progress <= w[1].0)
-            .unwrap_or(if progress < stops[0].0 { 0 } else { stops.len() - 2 });
+            .unwrap_or(if progress < stops[0].0 {
+                0
+            } else {
+                stops.len() - 2
+            });
         let (a, b) = (&stops[i], &stops[i + 1]);
         let span = b.0 - a.0;
-        let local = if span <= 0.0 { 1.0 } else { (progress - a.0) / span };
+        let local = if span <= 0.0 {
+            1.0
+        } else {
+            (progress - a.0) / span
+        };
         let eased = ease(a.2.unwrap_or(timing), local);
         set(base, what, blend(&a.1, &b.1, eased));
     }
@@ -964,6 +996,17 @@ pub fn progress(anim: &Animation, elapsed_ms: f32) -> Option<f32> {
     let iteration = (active / duration).floor();
     let frac = (active / duration).fract();
     Some(directed(iteration, frac))
+}
+
+/// Whether `anim` has played to its end `elapsed` ms after it started, so it looks
+/// the same from now on. One that never ends has not.
+pub fn has_ended(anim: &Animation, elapsed_ms: f32) -> bool {
+    match anim.iterations {
+        Iterations::Infinite => false,
+        Iterations::Count(n) => {
+            elapsed_ms - anim.delay_ms >= n.max(0.0) * anim.duration_ms.max(0.0)
+        }
+    }
 }
 
 /// Where a still animation rests, for reduce motion: its end when it keeps one, else
@@ -1020,6 +1063,9 @@ pub struct Motion {
     last_prune_ms: f64,
     /// The list on screen, as `row_hash` of the row it belongs to.
     list: Option<u64>,
+    /// Something sampled since the last [`Motion::take_moving`] is still moving or
+    /// waiting to, so the window must draw again.
+    moving: bool,
 }
 
 impl Motion {
@@ -1033,6 +1079,13 @@ impl Motion {
             self.started.clear();
             self.properties.clear();
         }
+    }
+
+    /// Whether anything drawn since the last call is still moving or waiting to,
+    /// so the next frame looks different. Clears it. The main loop asks after each
+    /// frame and draws again only when this says so.
+    pub fn take_moving(&mut self) -> bool {
+        std::mem::take(&mut self.moving)
     }
 
     /// Whether anything is moving or waiting to.
@@ -1097,6 +1150,7 @@ impl Motion {
                     state.running = None;
                 } else {
                     set(&mut base, what, running_value(running, now_ms));
+                    self.moving = true;
                 }
             }
         }
@@ -1117,7 +1171,11 @@ impl Motion {
                     .entry((key, i, anim.name.clone()))
                     .or_insert((now_ms, now_ms));
                 entry.1 = now_ms;
-                progress(&anim, (now_ms - entry.0) as f32)
+                let elapsed = (now_ms - entry.0) as f32;
+                if !has_ended(&anim, elapsed) {
+                    self.moving = true;
+                }
+                progress(&anim, elapsed)
             };
             if let Some(at) = at {
                 apply_keyframes(keyframes, at, anim.timing, &mut base, size, cx);
@@ -1149,7 +1207,8 @@ fn running_value(r: &Running, now_ms: f64) -> Value {
 /// fully opaque stays as asked: `readable_color` has already chosen its colour.
 pub fn readable_opacity(color: u32, behind: u32, wanted: f32) -> f32 {
     let wanted = wanted.clamp(0.0, 1.0);
-    let reads = |o: f32| crate::style::contrast(lerp_color(behind | 0xFF, color | 0xFF, o), behind) >= 4.5;
+    let reads =
+        |o: f32| crate::style::contrast(lerp_color(behind | 0xFF, color | 0xFF, o), behind) >= 4.5;
     if wanted >= 1.0 || reads(wanted) || !reads(1.0) {
         return wanted.max(if reads(1.0) { 0.0 } else { wanted });
     }
@@ -1170,7 +1229,10 @@ mod tests {
     use super::*;
     use cssparser::ParserInput;
 
-    fn parse<T>(css: &str, f: impl for<'i, 't> Fn(&mut CssParser<'i, 't>) -> ValueResult<'i, T>) -> Option<T> {
+    fn parse<T>(
+        css: &str,
+        f: impl for<'i, 't> Fn(&mut CssParser<'i, 't>) -> ValueResult<'i, T>,
+    ) -> Option<T> {
         let mut input = ParserInput::new(css);
         let mut parser = CssParser::new(&mut input);
         parser.parse_entirely(|p| f(p)).ok()
@@ -1235,7 +1297,10 @@ mod tests {
             frames: vec![Keyframe {
                 offset: 1.0,
                 values: KeyframeValues {
-                    transform: Some(vec![TransformFn::Translate(Length::Px(10.0), Length::Px(0.0))]),
+                    transform: Some(vec![TransformFn::Translate(
+                        Length::Px(10.0),
+                        Length::Px(0.0),
+                    )]),
                     ..Default::default()
                 },
                 timing: None,
@@ -1250,10 +1315,22 @@ mod tests {
         assert_eq!(parse("0", parse_time), Some(0.0));
         assert_eq!(parse("-1s", parse_time), None);
         assert_eq!(parse("2px", parse_time), None);
-        assert_eq!(parse("ease-in-out", parse_timing), Some(Timing::Bezier(0.42, 0.0, 0.58, 1.0)));
-        assert_eq!(parse("steps(4, start)", parse_timing), Some(Timing::Steps(4, StepPosition::Start)));
-        assert_eq!(parse("steps(3)", parse_timing), Some(Timing::Steps(3, StepPosition::End)));
-        assert_eq!(parse("cubic-bezier(0.1, 0.7, 1, 0.1)", parse_timing), Some(Timing::Bezier(0.1, 0.7, 1.0, 0.1)));
+        assert_eq!(
+            parse("ease-in-out", parse_timing),
+            Some(Timing::Bezier(0.42, 0.0, 0.58, 1.0))
+        );
+        assert_eq!(
+            parse("steps(4, start)", parse_timing),
+            Some(Timing::Steps(4, StepPosition::Start))
+        );
+        assert_eq!(
+            parse("steps(3)", parse_timing),
+            Some(Timing::Steps(3, StepPosition::End))
+        );
+        assert_eq!(
+            parse("cubic-bezier(0.1, 0.7, 1, 0.1)", parse_timing),
+            Some(Timing::Bezier(0.1, 0.7, 1.0, 0.1))
+        );
         assert_eq!(parse("cubic-bezier(2, 0, 1, 1)", parse_timing), None);
     }
 
@@ -1284,7 +1361,11 @@ mod tests {
 
     #[test]
     fn the_animation_shorthand_reads_in_any_order() {
-        let a = parse("wave 1.2s ease-in-out 150ms infinite alternate both", parse_animation).unwrap();
+        let a = parse(
+            "wave 1.2s ease-in-out 150ms infinite alternate both",
+            parse_animation,
+        )
+        .unwrap();
         assert_eq!(a.names, vec!["wave"]);
         assert_eq!(a.get(0).duration_ms, 1200.0);
         assert_eq!(a.get(0).delay_ms, 150.0);
@@ -1311,7 +1392,11 @@ mod tests {
 
     #[test]
     fn transitions_read_and_find_their_property() {
-        let t = parse("transform 250ms ease-out, background-color 1s 100ms", parse_transition).unwrap();
+        let t = parse(
+            "transform 250ms ease-out, background-color 1s 100ms",
+            parse_transition,
+        )
+        .unwrap();
         assert_eq!(
             t.for_property(Animatable::Transform),
             Some(TransitionSpec {
@@ -1320,7 +1405,10 @@ mod tests {
                 timing: Timing::Bezier(0.0, 0.0, 0.58, 1.0),
             })
         );
-        assert_eq!(t.for_property(Animatable::Background).unwrap().delay_ms, 100.0);
+        assert_eq!(
+            t.for_property(Animatable::Background).unwrap().delay_ms,
+            100.0
+        );
         assert_eq!(t.for_property(Animatable::Opacity), None);
         let all = parse("all 300ms", parse_transition).unwrap();
         assert!(all.for_property(Animatable::Color).is_some());
@@ -1415,7 +1503,10 @@ mod tests {
     #[test]
     fn percent_translate_is_of_the_box() {
         let r = resolve(
-            &[TransformFn::Translate(Length::Percent(50.0), Length::Percent(-100.0))],
+            &[TransformFn::Translate(
+                Length::Percent(50.0),
+                Length::Percent(-100.0),
+            )],
             200.0,
             30.0,
             &cx(),
@@ -1436,7 +1527,10 @@ mod tests {
         assert_eq!(lerp_transform(&a, &b, 0.4), a.to_vec());
         assert_eq!(lerp_transform(&a, &b, 0.6), b.to_vec());
         // A missing function is one that does nothing.
-        assert_eq!(lerp_transform(&[], &[Resolved::Scale(3.0, 3.0)], 0.5), vec![Resolved::Scale(2.0, 2.0)]);
+        assert_eq!(
+            lerp_transform(&[], &[Resolved::Scale(3.0, 3.0)], 0.5),
+            vec![Resolved::Scale(2.0, 2.0)]
+        );
     }
 
     #[test]
@@ -1473,15 +1567,28 @@ mod tests {
         let style = animated("slide", slide(), anim(1000.0));
         let mut m = Motion::default();
         let at = |m: &mut Motion, t| m.sample(KEY, &style, paint(), (100.0, 20.0), &cx(), t, false);
-        assert_eq!(at(&mut m, 5000.0).transform, vec![Resolved::Translate(0.0, 0.0)]);
-        assert_eq!(at(&mut m, 5500.0).transform, vec![Resolved::Translate(5.0, 0.0)]);
+        assert_eq!(
+            at(&mut m, 5000.0).transform,
+            vec![Resolved::Translate(0.0, 0.0)]
+        );
+        assert_eq!(
+            at(&mut m, 5500.0).transform,
+            vec![Resolved::Translate(5.0, 0.0)]
+        );
         // Done, with no fill: back to the base.
         assert_eq!(at(&mut m, 7000.0).transform, Vec::<Resolved>::new());
     }
 
     #[test]
     fn entering_a_list_restarts_and_drawing_again_does_not() {
-        let style = animated("slide", slide(), Animation { iterations: Iterations::Infinite, ..anim(1000.0) });
+        let style = animated(
+            "slide",
+            slide(),
+            Animation {
+                iterations: Iterations::Infinite,
+                ..anim(1000.0)
+            },
+        );
         let mut m = Motion::default();
         m.sample(KEY, &style, paint(), (100.0, 20.0), &cx(), 0.0, false);
         let later = m.sample(KEY, &style, paint(), (100.0, 20.0), &cx(), 250.0, false);
@@ -1501,29 +1608,70 @@ mod tests {
 
     #[test]
     fn reduce_motion_holds_still() {
-        let forever = animated("slide", slide(), Animation { iterations: Iterations::Infinite, ..anim(1000.0) });
+        let forever = animated(
+            "slide",
+            slide(),
+            Animation {
+                iterations: Iterations::Infinite,
+                ..anim(1000.0)
+            },
+        );
         let mut m = Motion::default();
         for t in [0.0, 300.0, 600.0] {
-            assert!(m.sample(KEY, &forever, paint(), (100.0, 20.0), &cx(), t, true).transform.is_empty());
+            assert!(
+                m.sample(KEY, &forever, paint(), (100.0, 20.0), &cx(), t, true)
+                    .transform
+                    .is_empty()
+            );
         }
-        let kept = animated("slide", slide(), Animation { fill: FillMode::Forwards, ..anim(1000.0) });
+        let kept = animated(
+            "slide",
+            slide(),
+            Animation {
+                fill: FillMode::Forwards,
+                ..anim(1000.0)
+            },
+        );
         let shown = m.sample(KEY, &kept, paint(), (100.0, 20.0), &cx(), 0.0, true);
         assert_eq!(shown.transform, vec![Resolved::Translate(10.0, 0.0)]);
     }
 
     #[test]
     fn a_fast_colour_change_is_slowed_so_it_cannot_flash() {
-        let style = animated("fade", fade(), Animation { iterations: Iterations::Infinite, ..anim(50.0) });
+        let style = animated(
+            "fade",
+            fade(),
+            Animation {
+                iterations: Iterations::Infinite,
+                ..anim(50.0)
+            },
+        );
         let mut m = Motion::default();
         m.sample(KEY, &style, paint(), (1.0, 1.0), &cx(), 0.0, false);
-        let at = m.sample(KEY, &style, paint(), (1.0, 1.0), &cx(), MIN_FLASH_MS as f64 / 2.0, false);
+        let at = m.sample(
+            KEY,
+            &style,
+            paint(),
+            (1.0, 1.0),
+            &cx(),
+            MIN_FLASH_MS as f64 / 2.0,
+            false,
+        );
         assert!((at.opacity - 0.5).abs() < 1e-3, "{}", at.opacity);
         // A transform alone may be quick.
-        let quick = animated("slide", slide(), Animation { iterations: Iterations::Infinite, ..anim(100.0) });
+        let quick = animated(
+            "slide",
+            slide(),
+            Animation {
+                iterations: Iterations::Infinite,
+                ..anim(100.0)
+            },
+        );
         let mut m = Motion::default();
         m.sample(KEY, &quick, paint(), (1.0, 1.0), &cx(), 0.0, false);
         assert_eq!(
-            m.sample(KEY, &quick, paint(), (1.0, 1.0), &cx(), 50.0, false).transform,
+            m.sample(KEY, &quick, paint(), (1.0, 1.0), &cx(), 50.0, false)
+                .transform,
             vec![Resolved::Translate(5.0, 0.0)]
         );
     }
@@ -1539,19 +1687,112 @@ mod tests {
             },
             ..Default::default()
         };
-        let with = |o: f32| Paint { opacity: o, ..paint() };
+        let with = |o: f32| Paint {
+            opacity: o,
+            ..paint()
+        };
         let mut m = Motion::default();
         // The first value seen is where it starts, with nothing to move from.
-        assert_eq!(m.sample(KEY, &style, with(1.0), (1.0, 1.0), &cx(), 0.0, false).opacity, 1.0);
+        assert_eq!(
+            m.sample(KEY, &style, with(1.0), (1.0, 1.0), &cx(), 0.0, false)
+                .opacity,
+            1.0
+        );
         // The cursor arrives and the target becomes 0.
-        assert_eq!(m.sample(KEY, &style, with(0.0), (1.0, 1.0), &cx(), 100.0, false).opacity, 1.0);
-        assert_eq!(m.sample(KEY, &style, with(0.0), (1.0, 1.0), &cx(), 600.0, false).opacity, 0.5);
+        assert_eq!(
+            m.sample(KEY, &style, with(0.0), (1.0, 1.0), &cx(), 100.0, false)
+                .opacity,
+            1.0
+        );
+        assert_eq!(
+            m.sample(KEY, &style, with(0.0), (1.0, 1.0), &cx(), 600.0, false)
+                .opacity,
+            0.5
+        );
         // It leaves halfway: back from 0.5, not from 0.
-        assert_eq!(m.sample(KEY, &style, with(1.0), (1.0, 1.0), &cx(), 600.0, false).opacity, 0.5);
-        assert_eq!(m.sample(KEY, &style, with(1.0), (1.0, 1.0), &cx(), 1100.0, false).opacity, 0.75);
-        assert_eq!(m.sample(KEY, &style, with(1.0), (1.0, 1.0), &cx(), 1700.0, false).opacity, 1.0);
+        assert_eq!(
+            m.sample(KEY, &style, with(1.0), (1.0, 1.0), &cx(), 600.0, false)
+                .opacity,
+            0.5
+        );
+        assert_eq!(
+            m.sample(KEY, &style, with(1.0), (1.0, 1.0), &cx(), 1100.0, false)
+                .opacity,
+            0.75
+        );
+        assert_eq!(
+            m.sample(KEY, &style, with(1.0), (1.0, 1.0), &cx(), 1700.0, false)
+                .opacity,
+            1.0
+        );
         // With reduce motion the change is instant.
-        assert_eq!(m.sample(KEY, &style, with(0.0), (1.0, 1.0), &cx(), 1800.0, true).opacity, 0.0);
+        assert_eq!(
+            m.sample(KEY, &style, with(0.0), (1.0, 1.0), &cx(), 1800.0, true)
+                .opacity,
+            0.0
+        );
+    }
+
+    #[test]
+    fn moving_says_whether_the_next_frame_looks_different() {
+        let style = animated("slide", slide(), anim(1000.0));
+        let mut m = Motion::default();
+        let mut at = |t| {
+            m.sample(KEY, &style, paint(), (100.0, 20.0), &cx(), t, false);
+            m.take_moving()
+        };
+        assert!(at(0.0));
+        assert!(at(500.0));
+        // Played to its end: nothing left to draw.
+        assert!(!at(1000.0));
+        assert!(!at(2000.0));
+        // One that never ends keeps the window drawing, unless reduce motion holds it.
+        let forever = animated(
+            "slide",
+            slide(),
+            Animation {
+                iterations: Iterations::Infinite,
+                ..anim(1000.0)
+            },
+        );
+        let mut m = Motion::default();
+        m.sample(
+            KEY,
+            &forever,
+            paint(),
+            (100.0, 20.0),
+            &cx(),
+            50_000.0,
+            false,
+        );
+        assert!(m.take_moving());
+        assert!(!m.take_moving(), "taking clears it");
+        m.sample(KEY, &forever, paint(), (100.0, 20.0), &cx(), 60_000.0, true);
+        assert!(!m.take_moving());
+    }
+
+    #[test]
+    fn a_transition_moves_only_while_it_runs() {
+        let style = MotionStyle {
+            transitions: TransitionLists {
+                properties: vec![TransitionProperty::One(Animatable::Opacity)],
+                durations: vec![1000.0],
+                timings: vec![Timing::Linear],
+                delays: vec![],
+            },
+            ..Default::default()
+        };
+        let with = |o: f32| Paint {
+            opacity: o,
+            ..paint()
+        };
+        let mut m = Motion::default();
+        m.sample(KEY, &style, with(1.0), (1.0, 1.0), &cx(), 0.0, false);
+        assert!(!m.take_moving(), "nothing to move from");
+        m.sample(KEY, &style, with(0.0), (1.0, 1.0), &cx(), 100.0, false);
+        assert!(m.take_moving());
+        m.sample(KEY, &style, with(0.0), (1.0, 1.0), &cx(), 1100.0, false);
+        assert!(!m.take_moving(), "arrived");
     }
 
     #[test]
@@ -1559,7 +1800,9 @@ mod tests {
         // White on black reads at full opacity, and at 10% it would not.
         let o = readable_opacity(0xFFFF_FFFF, 0x0000_00FF, 0.1);
         assert!(o > 0.1 && o < 1.0);
-        assert!(crate::style::contrast(lerp_color(0x0000_00FF, 0xFFFF_FFFF, o), 0x0000_00FF) >= 4.5);
+        assert!(
+            crate::style::contrast(lerp_color(0x0000_00FF, 0xFFFF_FFFF, o), 0x0000_00FF) >= 4.5
+        );
         // Already readable: left alone.
         assert_eq!(readable_opacity(0xFFFF_FFFF, 0x0000_00FF, 0.9), 0.9);
     }

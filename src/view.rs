@@ -116,10 +116,120 @@ pub(crate) fn is_insert_mode(c: Coordinate) -> bool {
 // Public entry point
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Pacing: draw what changed, and sleep while nothing does
+// ---------------------------------------------------------------------------
+
+/// One frame, about 60 a second, while anything happens.
+const FRAME_MS: u64 = 16;
+/// How long the loop keeps the frame rate after the last thing that happened.
+const KEEP_PACE_MS: u64 = 1000;
+/// After that, how often the providers are still asked for news while the window
+/// waits for input. A plugin cannot wake the window, it answers a poll.
+const IDLE_POLL_MS: u64 = 100;
+/// After a longer quiet, they are asked less often.
+const DEEP_IDLE_AFTER_MS: u64 = 10_000;
+const DEEP_IDLE_POLL_MS: u64 = 250;
+/// The window draws at least this often, so a change nothing announced still shows.
+const REDRAW_AT_LEAST_MS: u64 = 1000;
+
+/// When the main loop last saw something happen and last drew.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Pace {
+    pub last_activity_ms: u64,
+    pub last_draw_ms: u64,
+}
+
+impl Pace {
+    pub(crate) fn new(now_ms: u64) -> Self {
+        Pace {
+            last_activity_ms: now_ms,
+            last_draw_ms: now_ms,
+        }
+    }
+
+    /// How long to wait for input before the next iteration, or `None` to sleep
+    /// one frame. `next_blink_ms` is when the caret blinks next, in a mode that
+    /// shows one.
+    pub(crate) fn idle_wait_ms(&self, now_ms: u64, next_blink_ms: Option<u64>) -> Option<u64> {
+        let quiet = now_ms.saturating_sub(self.last_activity_ms);
+        if quiet < KEEP_PACE_MS {
+            return None;
+        }
+        let poll = if quiet < DEEP_IDLE_AFTER_MS {
+            IDLE_POLL_MS
+        } else {
+            DEEP_IDLE_POLL_MS
+        };
+        let redraw = (self.last_draw_ms + REDRAW_AT_LEAST_MS).saturating_sub(now_ms);
+        let blink = next_blink_ms.map_or(u64::MAX, |t| t.saturating_sub(now_ms));
+        Some(poll.min(redraw).min(blink).max(1))
+    }
+}
+
+#[cfg(test)]
+mod pace_tests {
+    use super::*;
+
+    #[test]
+    fn keeps_the_frame_rate_for_a_second_after_anything_happens() {
+        let pace = Pace::new(1000);
+        assert_eq!(pace.idle_wait_ms(1000, None), None);
+        assert_eq!(pace.idle_wait_ms(1000 + KEEP_PACE_MS - 1, None), None);
+    }
+
+    #[test]
+    fn then_waits_for_input_and_polls_less_often_the_longer_it_is_quiet() {
+        let mut pace = Pace::new(0);
+        pace.last_draw_ms = 5000;
+        assert_eq!(pace.idle_wait_ms(5000, None), Some(IDLE_POLL_MS));
+        pace.last_draw_ms = 20_000;
+        assert_eq!(pace.idle_wait_ms(20_000, None), Some(DEEP_IDLE_POLL_MS));
+    }
+
+    #[test]
+    fn wakes_for_the_least_redraw_and_the_caret_blink() {
+        let mut pace = Pace::new(0);
+        pace.last_draw_ms = 20_000;
+        // The least redraw is 30 ms away.
+        assert_eq!(
+            pace.idle_wait_ms(20_000 + REDRAW_AT_LEAST_MS - 30, None),
+            Some(30)
+        );
+        // The caret blinks in 40 ms.
+        assert_eq!(pace.idle_wait_ms(20_000, Some(20_040)), Some(40));
+        // Overdue: wait as little as SDL can, never 0, which would not wait at all.
+        assert_eq!(pace.idle_wait_ms(20_000, Some(19_000)), Some(1));
+    }
+}
+
+/// Wait before the next iteration of the main loop: one frame while something
+/// happened lately (`active` says whether something did in this one), else until
+/// input comes or a provider poll, a caret blink or the least redraw is due. An
+/// event that ends the wait is kept in `carried` for the next iteration.
+fn wait_for_next(app: &mut AppState, pace: &mut Pace, carried: &mut Option<Event>, active: bool) {
+    let now = handlers::sdl_ticks();
+    if active {
+        pace.last_activity_ms = now;
+    }
+    let next_blink =
+        is_insert_mode(app.renderer.coordinate).then(|| app.renderer.caret.next_toggle_ms());
+    match pace.idle_wait_ms(now, next_blink) {
+        None => std::thread::sleep(std::time::Duration::from_millis(FRAME_MS)),
+        Some(ms) => {
+            *carried = app
+                .event_pump
+                .wait_event_timeout(std::time::Duration::from_millis(ms));
+        }
+    }
+}
+
 /// Run the application until the user quits.
 pub fn main_loop(app: &mut AppState) {
     update_window_title(app);
     let mut was_suspended = false;
+    let mut pace = Pace::new(handlers::sdl_ticks());
+    let mut carried: Option<Event> = None;
 
     while app.running {
         // Timestamp the start of the iteration. A provider operation (notably a
@@ -185,7 +295,10 @@ pub fn main_loop(app: &mut AppState) {
         }
 
         // ---- Collect all pending SDL events (avoids split borrow) -----------
-        let events: Vec<Event> = app.event_pump.poll_iter().collect();
+        // The first may be the one that ended the last wait.
+        let mut events: Vec<Event> = carried.take().into_iter().collect();
+        events.extend(app.event_pump.poll_iter());
+        let had_events = !events.is_empty();
 
         for event in events {
             match event {
@@ -667,7 +780,10 @@ pub fn main_loop(app: &mut AppState) {
         // resized while it was away.
         if app.renderer.suspended {
             was_suspended = true;
-            std::thread::sleep(std::time::Duration::from_millis(16));
+            // Nothing is drawn, so a redraw asked for is done with. Coming back
+            // draws anyway.
+            let active = had_events || std::mem::take(&mut app.renderer.needs_redraw);
+            wait_for_next(app, &mut pace, &mut carried, active);
             continue;
         }
         if was_suspended {
@@ -677,13 +793,34 @@ pub fn main_loop(app: &mut AppState) {
         }
 
         // ---- Advance caret blink state --------------------------------------
+        // A blink redraws in a mode that shows the caret.
         let now_ms = handlers::sdl_ticks();
+        let caret_was = app.renderer.caret.visible;
         app.renderer.caret.update(now_ms);
+        let blinked =
+            is_insert_mode(app.renderer.coordinate) && app.renderer.caret.visible != caret_was;
 
-        // ---- Continuous redraw in insert/search modes (caret blink) ---------
-        if is_insert_mode(app.renderer.coordinate) {
-            app.renderer.needs_redraw = true;
+        // ---- A screen reader's or voice control's "activate" ---------------
+        let activations = crate::accesskit_sdl::take_activations();
+        for _ in 0..activations {
+            if crate::pointer::activate(&mut app.renderer) {
+                app.running = false;
+            }
+            pointer_after_event(app);
         }
+
+        // ---- Whether this frame is drawn ------------------------------------
+        // Only when something changed: input, a provider's news (which sets
+        // `needs_redraw`), something moving, a blink. A dashboard is asked for
+        // its cells while it is drawn, and a canvas is a game, so both draw every
+        // frame. And at least once a second, for a change nothing announced.
+        let continuous =
+            app.renderer.coordinate == Coordinate::Dashboard || app.renderer.canvas.is_some();
+        let active = had_events || app.renderer.needs_redraw || activations > 0 || continuous;
+        let draw = active
+            || blinked
+            || app.framebuffer_resized
+            || now_ms.saturating_sub(pace.last_draw_ms) >= REDRAW_AT_LEAST_MS;
 
         // ---- Update window title when needed --------------------------------
         if app.renderer.needs_redraw {
@@ -691,44 +828,38 @@ pub fn main_loop(app: &mut AppState) {
             app.renderer.needs_redraw = false;
         }
 
-        // ---- A screen reader's or voice control's "activate" ---------------
-        for _ in 0..crate::accesskit_sdl::take_activations() {
-            if crate::pointer::activate(&mut app.renderer) {
-                app.running = false;
-            }
-            pointer_after_event(app);
-        }
-
         // ---- Fill vertex buffers for this frame ----------------------------
-        update_view(app);
-        crate::pointer::after_frame(&mut app.renderer);
-        pointer_after_event(app);
-        // The draggable strip ends where the header line does, and stands aside
-        // where the header is a click.
-        {
-            let map = &app.renderer.hit_map;
-            let header_is_click = map
-                .regions
-                .iter()
-                .any(|(_, hit)| *hit == crate::pointer::Hit::Header);
-            let drag_h = if header_is_click {
-                0
-            } else {
-                (map.line_height / map.px_per_pt.max(0.01)) as i32
-            };
-            app.hit_test_drag_h_pt
-                .store(drag_h, std::sync::atomic::Ordering::Relaxed);
-        }
-        // Overlay the custom titlebar controls on top of whatever update_view
-        // rendered (every render path has already begun the passes; the submit
-        // happens below in draw_frame).
-        //
-        // Skipped when sicompass *is* the session: desicompass tiles, so it has
-        // nothing to minimise to, no other window to restore from and no window
-        // to move. The buttons would be decoration costing vertical space that
-        // matters at tile sizes. Off by default; see `session_mode`.
-        if !crate::session_mode::is_session_mode() {
-            draw_window_controls(app);
+        if draw {
+            update_view(app);
+            crate::pointer::after_frame(&mut app.renderer);
+            pointer_after_event(app);
+            // The draggable strip ends where the header line does, and stands aside
+            // where the header is a click.
+            {
+                let map = &app.renderer.hit_map;
+                let header_is_click = map
+                    .regions
+                    .iter()
+                    .any(|(_, hit)| *hit == crate::pointer::Hit::Header);
+                let drag_h = if header_is_click {
+                    0
+                } else {
+                    (map.line_height / map.px_per_pt.max(0.01)) as i32
+                };
+                app.hit_test_drag_h_pt
+                    .store(drag_h, std::sync::atomic::Ordering::Relaxed);
+            }
+            // Overlay the custom titlebar controls on top of whatever update_view
+            // rendered (every render path has already begun the passes; the submit
+            // happens below in draw_frame).
+            //
+            // Skipped when sicompass *is* the session: desicompass tiles, so it has
+            // nothing to minimise to, no other window to restore from and no window
+            // to move. The buttons would be decoration costing vertical space that
+            // matters at tile sizes. Off by default; see `session_mode`.
+            if !crate::session_mode::is_session_mode() {
+                draw_window_controls(app);
+            }
         }
 
         // ---- Update accessibility tree (no-op when no AT is active) ---------
@@ -778,22 +909,29 @@ pub fn main_loop(app: &mut AppState) {
         // A window with no area (minimised) skips drawing and keeps the flag,
         // so the loop goes on polling events and retries next frame. A lost
         // surface has cleared `app.running` and the loop ends.
-        if app.framebuffer_resized {
+        if draw && app.framebuffer_resized {
             app.framebuffer_resized = false;
             if !render::rebuild_swapchain(app) {
-                std::thread::sleep(std::time::Duration::from_millis(16));
+                wait_for_next(app, &mut pace, &mut carried, had_events || activations > 0);
                 continue;
             }
         }
 
-        // ---- Sync clear colour from active palette --------------------------
-        app.clear_color = rgba_u32_to_f32(app.renderer.palette().background);
+        if draw {
+            // ---- Sync clear colour from active palette ----------------------
+            app.clear_color = rgba_u32_to_f32(app.renderer.palette().background);
 
-        // ---- Draw frame ---------------------------------------------------
-        render::draw_frame(app);
+            // ---- Draw frame -------------------------------------------------
+            render::draw_frame(app);
+            pace.last_draw_ms = now_ms;
+            // An animation or a transition still on its way draws the next one.
+            if app.renderer.motion.take_moving() {
+                app.renderer.needs_redraw = true;
+            }
+        }
 
-        // ~60 FPS cap
-        std::thread::sleep(std::time::Duration::from_millis(16));
+        // ~60 FPS while anything happens, else wait for input
+        wait_for_next(app, &mut pace, &mut carried, active);
     }
 
     unsafe {
@@ -967,7 +1105,12 @@ fn draw_canvas_dashboard(
     win_w: f32,
     win_h: f32,
 ) {
-    let area = [0.0, header_h + 1.0, win_w, (win_h - header_h - 1.0).max(1.0)];
+    let area = [
+        0.0,
+        header_h + 1.0,
+        win_w,
+        (win_h - header_h - 1.0).max(1.0),
+    ];
     let palette = sicompass_sdk::DashboardPalette {
         background: p.background,
         text: p.text,
@@ -1388,7 +1531,17 @@ fn update_view(app: &mut AppState) {
         if is_interactive && app.renderer.canvas.is_some() {
             let header_h = line_height as f32 + top_offset;
             let header_baseline = (ascender * scale + crate::text::TEXT_PADDING) + top_offset;
-            draw_canvas_dashboard(app, &header, &p, header_h, header_baseline, scale, text_x, win_w, win_h);
+            draw_canvas_dashboard(
+                app,
+                &header,
+                &p,
+                header_h,
+                header_baseline,
+                scale,
+                text_x,
+                win_w,
+                win_h,
+            );
         } else if is_interactive {
             let cell_w = em_width.max(1.0);
             let cell_h = line_height.max(1) as f32;
@@ -2247,7 +2400,14 @@ fn update_view(app: &mut AppState) {
         }
         let row = &rows[i];
         let x = content_x + 4.0 * em_width + row.style.margin[3];
-        let colors = li_colors(style, *row_key, &mut app.renderer.motion, now_ms, reduce_motion, &p);
+        let colors = li_colors(
+            style,
+            *row_key,
+            &mut app.renderer.motion,
+            now_ms,
+            reduce_motion,
+            &p,
+        );
         let background = colors.background;
         let radius = row.style.radius;
         let ring = Ring {
@@ -2412,7 +2572,10 @@ fn update_view(app: &mut AppState) {
             // What moves is drawn in a layer of its own, cut to the list, so a box that
             // slides or grows never paints over the header.
             if laid.moving {
-                crate::render::begin_layer(app, Some([0.0, chrome_bottom, win_w, win_h - chrome_bottom]));
+                crate::render::begin_layer(
+                    app,
+                    Some([0.0, chrome_bottom, win_w, win_h - chrome_bottom]),
+                );
             }
             if let Some(fr) = app.font_renderer.as_mut() {
                 draw_box_row(
@@ -3151,10 +3314,15 @@ fn update_view(app: &mut AppState) {
                 Coordinate::General | Coordinate::InElement | Coordinate::Insert
             )
         {
-            let lines = if parent_info.radio_summary.is_some() { 2.0 } else { 1.0 };
-            app.renderer
-                .hit_map
-                .push(Rect::new(content_x, lh + top_offset, col_w, lh * lines), Hit::Parent);
+            let lines = if parent_info.radio_summary.is_some() {
+                2.0
+            } else {
+                1.0
+            };
+            app.renderer.hit_map.push(
+                Rect::new(content_x, lh + top_offset, col_w, lh * lines),
+                Hit::Parent,
+            );
         }
         let tree_rows = matches!(coord.base(), Coordinate::General | Coordinate::InElement);
         for (i, row) in rows.iter().enumerate() {
@@ -3184,9 +3352,7 @@ fn update_view(app: &mut AppState) {
                             .push(rect, Hit::Target { row: n, target: t });
                     }
                 }
-            } else if let (Some(fr), Some(item)) =
-                (app.font_renderer.as_ref(), list_items.get(n))
-            {
+            } else if let (Some(fr), Some(item)) = (app.font_renderer.as_ref(), list_items.get(n)) {
                 // A row of one target is used by a click on the row. A checkbox's
                 // or a radio choice's is not (the click changes the row), and
                 // neither is any of several.
@@ -3209,7 +3375,11 @@ fn update_view(app: &mut AppState) {
                     let ends = at(|t| t.display_span.end);
                     for (t, (s, e)) in starts.iter().zip(&ends).enumerate() {
                         // One that wraps is clickable to the end of its first line.
-                        let w = if e.y == s.y { e.x - s.x } else { item_max_w - s.x };
+                        let w = if e.y == s.y {
+                            e.x - s.x
+                        } else {
+                            item_max_w - s.x
+                        };
                         app.renderer.hit_map.push(
                             Rect::new(row.content_x + s.x, row_top + s.y, w.max(em_width), lh),
                             Hit::Target { row: n, target: t },
@@ -4520,12 +4690,21 @@ fn draw_box_row(
     for (index, placed) in laid.boxes.iter().enumerate() {
         let (x, y) = (origin.0 + placed.x, origin.1 + placed.y);
         let parent = placed.parent.and_then(|i| painted.get(i as usize)).copied();
-        let base_border = placed.style.border_color.or(placed.style.color).unwrap_or(p.text);
+        let base_border = placed
+            .style
+            .border_color
+            .or(placed.style.color)
+            .unwrap_or(p.text);
         let paint = if placed.style.motion.is_active() {
             let cx = crate::boxes::length_context(&placed.style, &env, placed.w);
             let base = crate::motion::Paint {
                 opacity: placed.style.motion.opacity,
-                transform: crate::motion::resolve(&placed.style.motion.transform, placed.w, placed.h, &cx),
+                transform: crate::motion::resolve(
+                    &placed.style.motion.transform,
+                    placed.w,
+                    placed.h,
+                    &cx,
+                ),
                 color: placed.style.color.unwrap_or(p.text),
                 background: placed.style.background.unwrap_or(0),
                 border_color: base_border,
@@ -4534,7 +4713,15 @@ fn draw_box_row(
                 row: row_key,
                 part: u16::try_from(index).unwrap_or(u16::MAX),
             };
-            motion.sample(key, &placed.style.motion, base, (placed.w, placed.h), &cx, now_ms, reduce_motion)
+            motion.sample(
+                key,
+                &placed.style.motion,
+                base,
+                (placed.w, placed.h),
+                &cx,
+                now_ms,
+                reduce_motion,
+            )
         } else {
             crate::motion::Paint {
                 opacity: 1.0,
@@ -4570,11 +4757,24 @@ fn draw_box_row(
                     // Four edges and the inside, so a faded border does not show
                     // through what it is filled with.
                     let (w, h, b) = (placed.w, placed.h, placed.border);
-                    for (ex, ey, ew, eh) in [(x, y, w, b), (x, y + h - b, w, b), (x, y + b, b, h - 2.0 * b), (x + w - b, y + b, b, h - 2.0 * b)] {
+                    for (ex, ey, ew, eh) in [
+                        (x, y, w, b),
+                        (x, y + h - b, w, b),
+                        (x, y + b, b, h - 2.0 * b),
+                        (x + w - b, y + b, b, h - 2.0 * b),
+                    ] {
                         rr.prepare_rectangle_xf(ex, ey, ew, eh, color, 0.0, xf);
                     }
                     if paint.background & 0xFF != 0 {
-                        rr.prepare_rectangle_xf(x + b, y + b, (w - 2.0 * b).max(0.0), (h - 2.0 * b).max(0.0), with_opacity(paint.background, opacity), 0.0, xf);
+                        rr.prepare_rectangle_xf(
+                            x + b,
+                            y + b,
+                            (w - 2.0 * b).max(0.0),
+                            (h - 2.0 * b).max(0.0),
+                            with_opacity(paint.background, opacity),
+                            0.0,
+                            xf,
+                        );
                     }
                 } else {
                     rr.prepare_rectangle(x, y, placed.w, placed.h, color, placed.radius);
@@ -4583,12 +4783,24 @@ fn draw_box_row(
                         y + placed.border,
                         (placed.w - 2.0 * placed.border).max(0.0),
                         (placed.h - 2.0 * placed.border).max(0.0),
-                        if paint.background & 0xFF != 0 { paint.background } else { inner_behind },
+                        if paint.background & 0xFF != 0 {
+                            paint.background
+                        } else {
+                            inner_behind
+                        },
                         (placed.radius - placed.border).max(0.0),
                     );
                 }
             } else if paint.background & 0xFF != 0 {
-                rr.prepare_rectangle_xf(x, y, placed.w, placed.h, with_opacity(paint.background, opacity), placed.radius, xf);
+                rr.prepare_rectangle_xf(
+                    x,
+                    y,
+                    placed.w,
+                    placed.h,
+                    with_opacity(paint.background, opacity),
+                    placed.radius,
+                    xf,
+                );
             }
         }
         match &placed.content {
@@ -4661,7 +4873,15 @@ fn draw_box_row(
                 });
                 if !shown && let Some(rr) = rr.as_deref_mut() {
                     // Still on its way: a patch of the right size.
-                    rr.prepare_rectangle_xf(inner[0], inner[1], inner[2], inner[3], with_opacity(p.header_sep, opacity), 4.0, xf);
+                    rr.prepare_rectangle_xf(
+                        inner[0],
+                        inner[1],
+                        inner[2],
+                        inner[3],
+                        with_opacity(p.header_sep, opacity),
+                        4.0,
+                        xf,
+                    );
                 }
                 if *is_video {
                     // The icon over the middle of it.
@@ -4845,7 +5065,15 @@ fn li_colors(
         percent_of: 0.0,
         px_scale: 1.0,
     };
-    let shown = motion.sample(key, &li.motion, base, (0.0, 0.0), &still_cx, now_ms, reduce_motion);
+    let shown = motion.sample(
+        key,
+        &li.motion,
+        base,
+        (0.0, 0.0),
+        &still_cx,
+        now_ms,
+        reduce_motion,
+    );
     LiColors {
         background: (shown.background & 0xFF != 0).then_some(shown.background),
         // A colour the stylesheet never set stays the palette's until it moves.
