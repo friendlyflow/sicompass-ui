@@ -137,7 +137,9 @@ impl Default for GlyphInfo {
 pub struct TextVertex {
     pub pos: [f32; 3],
     pub tex_coord: [f32; 2],
-    pub color: [f32; 3],
+    /// RGB and opacity. Colour glyphs (emoji) keep their own colours and take only
+    /// the opacity.
+    pub color: [f32; 4],
 }
 
 /// The capacity a text vertex buffer of `current` vertices grows to so that a
@@ -905,7 +907,7 @@ unsafe fn build_color_pipeline(
             vk::VertexInputAttributeDescription::default()
                 .location(2)
                 .binding(0)
-                .format(vk::Format::R32G32B32_SFLOAT)
+                .format(vk::Format::R32G32B32A32_SFLOAT)
                 .offset(20),
         ];
         let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
@@ -1242,7 +1244,7 @@ impl FontRenderer {
                 .binding(0)
                 .stride(stride)
                 .input_rate(vk::VertexInputRate::VERTEX);
-            // Offsets: pos@0 (12B), texCoord@12 (8B), color@20 (12B)
+            // Offsets: pos@0 (12B), texCoord@12 (8B), color@20 (16B)
             let attr_descs = [
                 vk::VertexInputAttributeDescription::default()
                     .location(0)
@@ -1257,7 +1259,7 @@ impl FontRenderer {
                 vk::VertexInputAttributeDescription::default()
                     .location(2)
                     .binding(0)
-                    .format(vk::Format::R32G32B32_SFLOAT)
+                    .format(vk::Format::R32G32B32A32_SFLOAT)
                     .offset(20),
             ];
 
@@ -1640,10 +1642,28 @@ impl FontRenderer {
         scale: f32,
         color: u32,
     ) {
+        self.prepare_text_xf(text, x, y, scale, color, 1.0, glam::Affine2::IDENTITY);
+    }
+
+    /// Append text quads at `opacity` (0 to 1), each glyph's corners moved by `xf`,
+    /// which maps screen pixels to screen pixels. The colour's own alpha byte is not
+    /// read, as it never was for text.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_text_xf(
+        &mut self,
+        text: &str,
+        x: f32,
+        y: f32,
+        scale: f32,
+        color: u32,
+        opacity: f32,
+        xf: glam::Affine2,
+    ) {
         let r = ((color >> 24) & 0xFF) as f32 / 255.0;
         let g = ((color >> 16) & 0xFF) as f32 / 255.0;
         let b = ((color >> 8) & 0xFF) as f32 / 255.0;
-        let col = [r, g, b];
+        let col = [r, g, b, opacity.clamp(0.0, 1.0)];
+        let identity = xf == glam::Affine2::IDENTITY;
 
         let mut cx = x;
         let space_adv = self.space_advance();
@@ -1670,6 +1690,12 @@ impl FontRenderer {
                 let h = gi.size[1] * scale;
                 let [u0, v0] = gi.uv_min;
                 let [u1, v1] = gi.uv_max;
+                // Bottom left, top left, top right, bottom right.
+                let mut corners = [[xpos, ypos + h], [xpos, ypos], [xpos + w, ypos], [xpos + w, ypos + h]];
+                if !identity {
+                    corners = corners.map(|p| xf.transform_point2(glam::Vec2::from(p)).to_array());
+                }
+                let uvs = [[u0, v1], [u0, v0], [u1, v0], [u1, v1]];
 
                 // Color glyphs (emoji) go to the separate RGBA pipeline.
                 let buf = if gi.is_color {
@@ -1679,41 +1705,24 @@ impl FontRenderer {
                 };
                 if buf.len() + 6 <= MAX_TEXT_VERTICES {
                     // Two clockwise triangles (bottom-left origin, Y grows down)
-                    buf.push(TextVertex {
-                        pos: [xpos, ypos + h, 0.0],
-                        tex_coord: [u0, v1],
-                        color: col,
-                    });
-                    buf.push(TextVertex {
-                        pos: [xpos, ypos, 0.0],
-                        tex_coord: [u0, v0],
-                        color: col,
-                    });
-                    buf.push(TextVertex {
-                        pos: [xpos + w, ypos, 0.0],
-                        tex_coord: [u1, v0],
-                        color: col,
-                    });
-                    buf.push(TextVertex {
-                        pos: [xpos, ypos + h, 0.0],
-                        tex_coord: [u0, v1],
-                        color: col,
-                    });
-                    buf.push(TextVertex {
-                        pos: [xpos + w, ypos, 0.0],
-                        tex_coord: [u1, v0],
-                        color: col,
-                    });
-                    buf.push(TextVertex {
-                        pos: [xpos + w, ypos + h, 0.0],
-                        tex_coord: [u1, v1],
-                        color: col,
-                    });
+                    for i in [0, 1, 2, 0, 2, 3] {
+                        buf.push(TextVertex {
+                            pos: [corners[i][0], corners[i][1], 0.0],
+                            tex_coord: uvs[i],
+                            color: col,
+                        });
+                    }
                 }
             }
 
             cx += gi.advance * scale;
         }
+    }
+
+    /// How many plain and colour-glyph vertices this frame has, for
+    /// [`crate::render::begin_layer`].
+    pub fn vertex_counts(&self) -> (usize, usize) {
+        (self.vertices.len(), self.color_vertices.len())
     }
 
     /// Grow the vertex buffers so this frame's text fits, before the frame's
@@ -1761,24 +1770,43 @@ impl FontRenderer {
         }
     }
 
-    /// Upload vertex data and issue draw command.
+    /// Copy this frame's vertices to the GPU. Returns how many plain and how many
+    /// colour-glyph vertices fit, which is what can be drawn.
     ///
     /// # Safety
     ///
-    /// `command_buffer` must be recording, inside the render pass this was made for.
-    pub unsafe fn draw_text(
+    /// No command buffer that the GPU is still executing may be drawing from these buffers.
+    pub unsafe fn upload(&self, device: &ash::Device) -> (usize, usize) {
+        unsafe {
+            let plain = self.vertex_buffer.upload(device, &self.vertices) as usize;
+            let color = self
+                .color
+                .as_ref()
+                .map_or(0, |ca| ca.vertex_buffer.upload(device, &self.color_vertices) as usize);
+            (plain, color)
+        }
+    }
+
+    /// Draw the uploaded plain glyphs in `plain`, then the colour glyphs in `color`.
+    ///
+    /// # Safety
+    ///
+    /// `command_buffer` must be recording, inside the render pass this was made for, and
+    /// [`Self::upload`] must have been called for this frame.
+    pub unsafe fn draw_range(
         &self,
         device: &ash::Device,
         cb: vk::CommandBuffer,
         frame: usize,
         extent: vk::Extent2D,
+        plain: std::ops::Range<usize>,
+        color: std::ops::Range<usize>,
     ) {
         unsafe {
             let screen = [extent.width as f32, extent.height as f32];
 
             // Monochrome text pass.
-            let count = self.vertex_buffer.upload(device, &self.vertices);
-            if count > 0 {
+            if !plain.is_empty() {
                 device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipeline);
                 device.cmd_push_constants(
                     cb,
@@ -1796,16 +1824,14 @@ impl FontRenderer {
                     &[],
                 );
                 device.cmd_bind_vertex_buffers(cb, 0, &[self.vertex_buffer.buffer], &[0]);
-                device.cmd_draw(cb, count, 1, 0, 0);
+                device.cmd_draw(cb, plain.len() as u32, 1, plain.start as u32, 0);
             }
 
             // Color-glyph (emoji) pass — shares the pipeline layout, uses the RGBA
             // pipeline + descriptor set bound to the color atlas.
-            if let Some(ca) = &self.color {
-                let count = ca.vertex_buffer.upload(device, &self.color_vertices);
-                if count == 0 {
-                    return;
-                }
+            if let Some(ca) = &self.color
+                && !color.is_empty()
+            {
                 device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, ca.pipeline);
                 device.cmd_push_constants(
                     cb,
@@ -1823,7 +1849,7 @@ impl FontRenderer {
                     &[],
                 );
                 device.cmd_bind_vertex_buffers(cb, 0, &[ca.vertex_buffer.buffer], &[0]);
-                device.cmd_draw(cb, count, 1, 0, 0);
+                device.cmd_draw(cb, color.len() as u32, 1, color.start as u32, 0);
             }
         }
     }

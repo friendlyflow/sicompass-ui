@@ -138,6 +138,24 @@ pub enum Justify {
     SpaceBetween,
 }
 
+/// What an `@media` rule asks about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Media {
+    /// `prefers-color-scheme`.
+    Scheme(Scheme),
+    /// `prefers-reduced-motion`: `true` is `reduce`.
+    ReducedMotion(bool),
+}
+
+impl Media {
+    fn matches(self, env: &StyleEnv) -> bool {
+        match self {
+            Media::Scheme(s) => s == env.scheme,
+            Media::ReducedMotion(r) => r == env.reduce_motion,
+        }
+    }
+}
+
 /// The colour scheme, for `@media (prefers-color-scheme: ...)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Scheme {
@@ -176,6 +194,8 @@ pub struct Style {
     pub justify: Justify,
     /// The mark round the row or target the cursor is on, from `li:focus` or `img:focus`.
     pub outline: Outline,
+    /// Opacity, transform, animations and transitions. None of it is inherited.
+    pub motion: crate::motion::MotionStyle,
 }
 
 /// `outline`: how the cursor's row or target is marked. Unlike a browser's, it is drawn
@@ -238,6 +258,7 @@ impl Default for Style {
             flex_wrap: false,
             justify: Justify::Start,
             outline: Outline::default(),
+            motion: crate::motion::MotionStyle::default(),
         }
     }
 }
@@ -538,6 +559,21 @@ enum Declaration {
     Justify(Justify),
     Outline(Option<Length>, Option<u32>),
     OutlineOffset(Length),
+    Opacity(f32),
+    Transform(crate::motion::Transform),
+    Animation(crate::motion::AnimationLists),
+    AnimationName(Vec<String>),
+    AnimationDuration(Vec<f32>),
+    AnimationTiming(Vec<crate::motion::Timing>),
+    AnimationDelay(Vec<f32>),
+    AnimationIterations(Vec<crate::motion::Iterations>),
+    AnimationDirection(Vec<crate::motion::Direction>),
+    AnimationFill(Vec<crate::motion::FillMode>),
+    Transition(crate::motion::TransitionLists),
+    TransitionProperty(Vec<crate::motion::TransitionProperty>),
+    TransitionDuration(Vec<f32>),
+    TransitionTiming(Vec<crate::motion::Timing>),
+    TransitionDelay(Vec<f32>),
 }
 
 impl Declaration {
@@ -592,6 +628,21 @@ impl Declaration {
                 }
             }
             Declaration::OutlineOffset(l) => style.outline.offset = *l,
+            Declaration::Opacity(o) => style.motion.opacity = *o,
+            Declaration::Transform(t) => style.motion.transform = t.clone(),
+            Declaration::Animation(a) => style.motion.animations = a.clone(),
+            Declaration::AnimationName(v) => style.motion.animations.names = v.clone(),
+            Declaration::AnimationDuration(v) => style.motion.animations.durations = v.clone(),
+            Declaration::AnimationTiming(v) => style.motion.animations.timings = v.clone(),
+            Declaration::AnimationDelay(v) => style.motion.animations.delays = v.clone(),
+            Declaration::AnimationIterations(v) => style.motion.animations.iterations = v.clone(),
+            Declaration::AnimationDirection(v) => style.motion.animations.directions = v.clone(),
+            Declaration::AnimationFill(v) => style.motion.animations.fill_modes = v.clone(),
+            Declaration::Transition(t) => style.motion.transitions = t.clone(),
+            Declaration::TransitionProperty(v) => style.motion.transitions.properties = v.clone(),
+            Declaration::TransitionDuration(v) => style.motion.transitions.durations = v.clone(),
+            Declaration::TransitionTiming(v) => style.motion.transitions.timings = v.clone(),
+            Declaration::TransitionDelay(v) => style.motion.transitions.delays = v.clone(),
         }
     }
 }
@@ -680,7 +731,7 @@ fn parse_color<'i>(input: &mut CssParser<'i, '_>) -> ValueResult<'i, u32> {
     color.ok_or_else(|| location.new_custom_error(()))
 }
 
-fn parse_length<'i>(input: &mut CssParser<'i, '_>) -> ValueResult<'i, Length> {
+pub(crate) fn parse_length<'i>(input: &mut CssParser<'i, '_>) -> ValueResult<'i, Length> {
     let location = input.current_source_location();
     let length = match input.next()? {
         Token::Dimension { value, unit, .. } => match unit.to_ascii_lowercase().as_str() {
@@ -890,6 +941,29 @@ fn parse_declaration<'i>(
                 ("space-between", Justify::SpaceBetween),
             ],
         )?),
+        "opacity" => Declaration::Opacity(crate::motion::parse_opacity(input)?),
+        "transform" => Declaration::Transform(crate::motion::parse_transform(input)?),
+        "animation" => Declaration::Animation(crate::motion::parse_animation(input)?),
+        "animation-name" => Declaration::AnimationName(crate::motion::parse_animation_names(input)?),
+        "animation-duration" => Declaration::AnimationDuration(crate::motion::parse_times(input)?),
+        "animation-timing-function" => {
+            Declaration::AnimationTiming(crate::motion::parse_timings(input)?)
+        }
+        "animation-delay" => Declaration::AnimationDelay(crate::motion::parse_times(input)?),
+        "animation-iteration-count" => {
+            Declaration::AnimationIterations(crate::motion::parse_iteration_list(input)?)
+        }
+        "animation-direction" => Declaration::AnimationDirection(crate::motion::parse_directions(input)?),
+        "animation-fill-mode" => Declaration::AnimationFill(crate::motion::parse_fill_modes(input)?),
+        "transition" => Declaration::Transition(crate::motion::parse_transition(input)?),
+        "transition-property" => {
+            Declaration::TransitionProperty(crate::motion::parse_transition_properties(input)?)
+        }
+        "transition-duration" => Declaration::TransitionDuration(crate::motion::parse_times(input)?),
+        "transition-timing-function" => {
+            Declaration::TransitionTiming(crate::motion::parse_timings(input)?)
+        }
+        "transition-delay" => Declaration::TransitionDelay(crate::motion::parse_times(input)?),
         _ => return Ok(None),
     };
     Ok(Some(declaration))
@@ -897,7 +971,7 @@ fn parse_declaration<'i>(
 
 /// Say once per name that a stylesheet asked for something ignored, so an author
 /// can find out why a rule does nothing without the log filling up every frame.
-fn warn_once(what: &str) {
+pub(crate) fn warn_once(what: &str) {
     static SEEN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
     if let Ok(mut seen) = SEEN.lock()
         && seen
@@ -916,8 +990,8 @@ fn warn_once(what: &str) {
 struct Rule {
     selectors: SelectorList<Css>,
     declarations: Vec<Declaration>,
-    /// From inside `@media (prefers-color-scheme: ...)`.
-    scheme: Option<Scheme>,
+    /// From inside `@media (...)`.
+    media: Option<Media>,
 }
 
 /// A parsed stylesheet. Parsing never fails: as in a browser, what cannot be read is
@@ -925,6 +999,8 @@ struct Rule {
 #[derive(Debug, Clone, Default)]
 pub struct Stylesheet {
     rules: Vec<Rule>,
+    /// `@keyframes`, by name. A later rule of the same name replaces an earlier one.
+    keyframes: HashMap<String, Arc<crate::motion::Keyframes>>,
 }
 
 fn parse_body<'i>(input: &mut CssParser<'i, '_>) -> Vec<Declaration> {
@@ -948,16 +1024,98 @@ fn parse_body<'i>(input: &mut CssParser<'i, '_>) -> Vec<Declaration> {
     declarations
 }
 
-fn media_scheme<'i>(input: &mut CssParser<'i, '_>) -> ValueResult<'i, Scheme> {
+fn media_query<'i>(input: &mut CssParser<'i, '_>) -> ValueResult<'i, Media> {
     input.expect_parenthesis_block()?;
     input.parse_nested_block(|query| {
-        query.expect_ident_matching("prefers-color-scheme")?;
+        let location = query.current_source_location();
+        let feature = query.expect_ident()?.to_ascii_lowercase();
         query.expect_colon()?;
-        parse_keyword(query, &[("dark", Scheme::Dark), ("light", Scheme::Light)])
+        match feature.as_str() {
+            "prefers-color-scheme" => Ok(Media::Scheme(parse_keyword(
+                query,
+                &[("dark", Scheme::Dark), ("light", Scheme::Light)],
+            )?)),
+            "prefers-reduced-motion" => Ok(Media::ReducedMotion(parse_keyword(
+                query,
+                &[("reduce", true), ("no-preference", false)],
+            )?)),
+            _ => Err(location.new_custom_error(())),
+        }
     })
 }
 
-fn parse_rules<'i>(input: &mut CssParser<'i, '_>, scheme: Option<Scheme>, rules: &mut Vec<Rule>) {
+/// The name of an `@keyframes` rule.
+fn keyframes_name<'i>(input: &mut CssParser<'i, '_>) -> ValueResult<'i, String> {
+    let location = input.current_source_location();
+    match input.next()? {
+        Token::Ident(name) | Token::QuotedString(name) => Ok(name.to_string()),
+        _ => Err(location.new_custom_error(())),
+    }
+}
+
+/// The frames inside `@keyframes name { ... }`: `from`, `to` and percentages, each
+/// with the paint properties it sets. Anything that would move the layout is left out.
+fn parse_keyframes<'i>(input: &mut CssParser<'i, '_>) -> crate::motion::Keyframes {
+    use crate::motion::{Keyframe, KeyframeValues};
+    let mut frames: Vec<Keyframe> = Vec::new();
+    while !input.is_exhausted() {
+        let offsets: Result<Vec<f32>, ParseError<'i, ()>> =
+            input.parse_until_before(cssparser::Delimiter::CurlyBracketBlock, |p| {
+                p.parse_comma_separated(|o| {
+                    let location = o.current_source_location();
+                    match o.next()? {
+                        Token::Ident(n) if n.eq_ignore_ascii_case("from") => Ok(0.0),
+                        Token::Ident(n) if n.eq_ignore_ascii_case("to") => Ok(1.0),
+                        Token::Percentage { unit_value, .. } if (0.0..=1.0).contains(unit_value) => {
+                            Ok(*unit_value)
+                        }
+                        _ => Err(location.new_custom_error(())),
+                    }
+                })
+            });
+        if input.expect_curly_bracket_block().is_err() {
+            break;
+        }
+        let declarations = input
+            .parse_nested_block(|body| Ok::<_, ParseError<'i, ()>>(parse_body(body)))
+            .unwrap_or_default();
+        let Ok(offsets) = offsets else {
+            warn_once("a keyframe selector");
+            continue;
+        };
+        let mut values = KeyframeValues::default();
+        let mut timing = None;
+        for d in declarations {
+            match d {
+                Declaration::Opacity(o) => values.opacity = Some(o),
+                Declaration::Transform(t) => values.transform = Some(t),
+                Declaration::Color(c) => values.color = Some(c),
+                Declaration::Background(c) => values.background = Some(c),
+                Declaration::Border(None, Some(c)) => values.border_color = Some(c),
+                Declaration::AnimationTiming(t) => timing = t.first().copied(),
+                _ => warn_once("in @keyframes, a property that is not opacity, transform or a colour"),
+            }
+        }
+        for offset in offsets {
+            frames.push(Keyframe {
+                offset,
+                values: values.clone(),
+                timing,
+            });
+        }
+    }
+    // A stable sort keeps the source order of frames at the same offset, and the later
+    // one wins where they overlap, because it is found last.
+    frames.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+    crate::motion::Keyframes { frames }
+}
+
+fn parse_rules<'i>(
+    input: &mut CssParser<'i, '_>,
+    scheme: Option<Media>,
+    rules: &mut Vec<Rule>,
+    keyframes: &mut HashMap<String, Arc<crate::motion::Keyframes>>,
+) {
     while !input.is_exhausted() {
         // An at-rule.
         let at: Result<String, ParseError<'i, ()>> = input.try_parse(|i| {
@@ -969,9 +1127,34 @@ fn parse_rules<'i>(input: &mut CssParser<'i, '_>, scheme: Option<Scheme>, rules:
         });
         if let Ok(name) = at {
             let end = cssparser::Delimiter::CurlyBracketBlock | cssparser::Delimiter::Semicolon;
-            let query: Result<Scheme, ParseError<'i, ()>> = input.parse_until_before(end, |q| {
+            if name == "keyframes" || name == "-webkit-keyframes" {
+                let named: Result<String, ParseError<'i, ()>> =
+                    input.parse_until_before(end, |q| {
+                        let parsed = keyframes_name(q);
+                        while q.next().is_ok() {}
+                        parsed
+                    });
+                if input.try_parse(|i| i.expect_semicolon()).is_ok() {
+                    warn_once("@keyframes with no frames");
+                    continue;
+                }
+                if input.expect_curly_bracket_block().is_err() {
+                    return;
+                }
+                let parsed = input
+                    .parse_nested_block(|body| Ok::<_, ParseError<'i, ()>>(parse_keyframes(body)))
+                    .unwrap_or_default();
+                match named {
+                    Ok(named) => {
+                        keyframes.insert(named, Arc::new(parsed));
+                    }
+                    Err(_) => warn_once("@keyframes without a name"),
+                }
+                continue;
+            }
+            let query: Result<Media, ParseError<'i, ()>> = input.parse_until_before(end, |q| {
                 let parsed = if name == "media" {
-                    media_scheme(q)
+                    media_query(q)
                 } else {
                     Err(q.new_custom_error(()))
                 };
@@ -988,7 +1171,7 @@ fn parse_rules<'i>(input: &mut CssParser<'i, '_>, scheme: Option<Scheme>, rules:
             }
             let _: Result<(), ParseError<'i, ()>> = input.parse_nested_block(|body| {
                 match query {
-                    Ok(media) => parse_rules(body, Some(media), rules),
+                    Ok(media) => parse_rules(body, Some(media), rules, keyframes),
                     Err(_) => {
                         warn_once(&format!("at-rule @{name}"));
                         while body.next().is_ok() {}
@@ -1020,7 +1203,7 @@ fn parse_rules<'i>(input: &mut CssParser<'i, '_>, scheme: Option<Scheme>, rules:
             Ok(selectors) => rules.push(Rule {
                 selectors,
                 declarations,
-                scheme,
+                media: scheme,
             }),
             Err(_) => warn_once(&format!("selector {}", prelude.trim())),
         }
@@ -1032,12 +1215,13 @@ impl Stylesheet {
         let mut input = ParserInput::new(css);
         let mut parser = CssParser::new(&mut input);
         let mut rules = Vec::new();
-        parse_rules(&mut parser, None, &mut rules);
-        Stylesheet { rules }
+        let mut keyframes = HashMap::new();
+        parse_rules(&mut parser, None, &mut rules, &mut keyframes);
+        Stylesheet { rules, keyframes }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.rules.is_empty()
+        self.rules.is_empty() && self.keyframes.is_empty()
     }
 }
 
@@ -1055,6 +1239,8 @@ pub struct StyleEnv {
     /// Pixels per CSS px.
     pub px_scale: f32,
     pub scheme: Scheme,
+    /// The reduce motion setting, for `@media (prefers-reduced-motion: reduce)`.
+    pub reduce_motion: bool,
 }
 
 impl Default for StyleEnv {
@@ -1064,6 +1250,7 @@ impl Default for StyleEnv {
             base_ch: 10.0,
             px_scale: 1.0,
             scheme: Scheme::Dark,
+            reduce_motion: false,
         }
     }
 }
@@ -1097,7 +1284,7 @@ fn style_of(sheets: &[&Stylesheet], path: &[StyleNode], parent: &Style, env: &St
         let mut matched: Vec<(u32, &Rule)> = sheet
             .rules
             .iter()
-            .filter(|rule| rule.scheme.is_none_or(|s| s == env.scheme))
+            .filter(|rule| rule.media.is_none_or(|m| m.matches(env)))
             .filter_map(|rule| {
                 rule.selectors
                     .slice()
@@ -1115,6 +1302,18 @@ fn style_of(sheets: &[&Stylesheet], path: &[StyleNode], parent: &Style, env: &St
             }
         }
     }
+    // Each animation's keyframes: the latest sheet that has the name decides.
+    let animations = &style.motion.animations;
+    style.motion.keyframes = (0..animations.count())
+        .map(|i| {
+            let name = &animations.names[i];
+            let found = sheets.iter().rev().find_map(|s| s.keyframes.get(name)).cloned();
+            if found.is_none() {
+                warn_once(&format!("animation {name}, with no @keyframes of that name"));
+            }
+            found
+        })
+        .collect();
     style
 }
 
@@ -1178,8 +1377,8 @@ impl Default for Sheets {
 }
 
 /// What a computed row style depends on: the row, whether it is markup, whether the
-/// cursor is on it, and the colour scheme.
-type RowKey = (String, bool, bool, Scheme);
+/// cursor is on it, the colour scheme and whether motion is reduced.
+type RowKey = (String, bool, bool, Scheme, bool);
 
 /// `root` is `id` or above it in the tree.
 pub(crate) fn id_covers(root: &IdArray, id: &IdArray) -> bool {
@@ -1494,6 +1693,7 @@ impl Sheets {
             markup,
             focus,
             env.scheme,
+            env.reduce_motion,
         );
         if let Some(found) = self.cache.borrow().get(&key) {
             return Arc::clone(found);
@@ -1528,9 +1728,15 @@ impl Sheets {
             .map(markup::parse)
             .unwrap_or_default();
         let element = markup::whole_row_element(&nodes);
+        let boxed = markup
+            && row.is_some()
+            && crate::boxes::needs_boxes(&nodes, self, env, &[ul.clone(), li(focus)]);
         let mut path = vec![ul.clone(), li(focus)];
         let mut style = compute(&sheets, &path, env);
-        if let Some(element) = element {
+        // In a row of boxes the element is the first box, and draws its own background,
+        // padding and motion. Given to the row too, the card would be drawn twice, the
+        // second time round the first.
+        if let Some(element) = element.filter(|_| !boxed) {
             path.push(node_of(element));
             style = merge_row_box(&style, compute(&sheets, &path, env));
             path.pop();
@@ -1553,9 +1759,6 @@ impl Sheets {
             );
         }
         let marker = StyleNode::new(MARKER_TAG);
-        let boxed = markup
-            && row.is_some()
-            && crate::boxes::needs_boxes(&nodes, self, env, &[ul.clone(), li(focus)]);
         RowStyle {
             boxed,
             li: style,
@@ -2063,6 +2266,96 @@ mod tests {
     }
 
     #[test]
+    fn keyframes_read_their_frames_and_drop_what_would_move_the_layout() {
+        use crate::motion::{Keyframe, KeyframeValues, Timing, TransformFn};
+        let sheet = Stylesheet::parse(
+            "@keyframes wave {
+                from { transform: translateY(6px); opacity: 0.5 }
+                50%, 75% { background: #123456; width: 300px; animation-timing-function: linear }
+                to { transform: translateY(-6px); border-color: red }
+             }
+             li { color: #111 }",
+        );
+        let frames = &sheet.keyframes["wave"].frames;
+        assert_eq!(frames.len(), 4);
+        assert_eq!(
+            frames[0],
+            Keyframe {
+                offset: 0.0,
+                values: KeyframeValues {
+                    transform: Some(vec![TransformFn::Translate(Length::Px(0.0), Length::Px(6.0))]),
+                    opacity: Some(0.5),
+                    ..Default::default()
+                },
+                timing: None,
+            }
+        );
+        // The width is left out, the colour and the timing stay.
+        assert_eq!(frames[1].values, KeyframeValues { background: Some(0x123456FF), ..Default::default() });
+        assert_eq!(frames[1].timing, Some(Timing::Linear));
+        assert_eq!(frames[2].offset, 0.75);
+        assert_eq!(frames[3].values.border_color, Some(0xFF0000FF));
+        // The rule after it still applies.
+        assert_eq!(li_of(&sheet).color, Some(0x111111FF));
+    }
+
+    fn li_of(sheet: &Stylesheet) -> Style {
+        compute(&[sheet], &[node("ul", &[]), node("li", &[])], &StyleEnv::default())
+    }
+
+    #[test]
+    fn an_animation_finds_its_keyframes_and_the_latest_sheet_wins() {
+        let first = Stylesheet::parse("@keyframes spin { to { transform: rotate(1turn) } } li { animation: spin 2s linear infinite }");
+        let later = Stylesheet::parse("@keyframes spin { to { opacity: 0.5 } }");
+        let path = [node("ul", &[]), node("li", &[])];
+        let style = compute(&[&first, &later], &path, &StyleEnv::default());
+        assert_eq!(style.motion.animations.names, vec!["spin"]);
+        let found = style.motion.keyframes[0].as_ref().unwrap();
+        assert_eq!(found.frames[0].values.opacity, Some(0.5));
+        // A name no sheet has animates nothing.
+        let missing = li("li { animation: nowhere 1s }");
+        assert_eq!(missing.motion.keyframes, vec![None]);
+    }
+
+    #[test]
+    fn opacity_transform_and_transitions_are_not_inherited() {
+        let css = "ul { opacity: 0.5; transform: scale(2); transition: opacity 1s } li { color: #111 }";
+        let ul = style(css, &[node("ul", &[])]);
+        assert_eq!(ul.motion.opacity, 0.5);
+        assert!(ul.motion.is_active());
+        let li = li(css);
+        assert_eq!(li.motion, crate::motion::MotionStyle::default());
+        assert!(!li.motion.is_active());
+    }
+
+    #[test]
+    fn longhands_change_one_list_each() {
+        let s = li("li { animation: a 1s; animation-duration: 2s, 3s; animation-iteration-count: infinite; animation-fill-mode: both }");
+        let a = s.motion.animations.get(0);
+        assert_eq!(a.duration_ms, 2000.0);
+        assert_eq!(a.iterations, crate::motion::Iterations::Infinite);
+        assert_eq!(a.fill, crate::motion::FillMode::Both);
+    }
+
+    #[test]
+    fn media_follows_reduce_motion() {
+        let sheet = Stylesheet::parse(
+            "li { color: #111 }
+             @media (prefers-reduced-motion: reduce) { li { color: #222 } }
+             @media (prefers-reduced-motion: no-preference) { li { background: #333 } }",
+        );
+        let path = [node("ul", &[]), node("li", &[])];
+        let still = StyleEnv {
+            reduce_motion: true,
+            ..Default::default()
+        };
+        assert_eq!(compute(&[&sheet], &path, &StyleEnv::default()).color, Some(0x111111FF));
+        assert_eq!(compute(&[&sheet], &path, &StyleEnv::default()).background, Some(0x333333FF));
+        assert_eq!(compute(&[&sheet], &path, &still).color, Some(0x222222FF));
+        assert_eq!(compute(&[&sheet], &path, &still).background, None);
+    }
+
+    #[test]
     fn an_at_rule_with_no_block_does_not_swallow_the_next_rule() {
         assert_eq!(
             li("@import 'x.css'; li { width: 1px }").width,
@@ -2210,6 +2503,29 @@ mod tests {
             sheets.row_style(Some("<p>x</p>"), false, &env).li.color,
             Some(0x222222FF)
         );
+    }
+
+    /// A card that moves is a row of boxes, and the card is the first of them. The row
+    /// keeps its own `li` style, so the card's padding and background are not drawn a
+    /// second time round it, and the row does not play the card's animation as well.
+    #[test]
+    fn a_row_of_boxes_leaves_the_element_s_box_to_the_element() {
+        let sheets = sheets_with(
+            "@keyframes glow { to { background: #456 } } \
+             .card { padding: 10px; background: #123; animation: glow 4s infinite } \
+             .still { padding: 10px; background: #123 }",
+        );
+        let env = StyleEnv::default();
+        let moving = sheets.row_style(Some(r#"<div class="card">Hi</div>"#), false, &env);
+        assert!(moving.boxed);
+        assert_eq!(moving.li.padding, Style::default().padding);
+        assert_eq!(moving.li.background, None);
+        assert!(!moving.li.motion.is_active());
+        // A card that holds still is a row of text, and its style is the row's.
+        let still = sheets.row_style(Some(r#"<div class="still">Hi</div>"#), false, &env);
+        assert!(!still.boxed);
+        assert_eq!(still.li.padding, [Length::Px(10.0); 4]);
+        assert_eq!(still.li.background, Some(0x112233FF));
     }
 
     #[test]

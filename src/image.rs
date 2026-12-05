@@ -46,12 +46,17 @@ const DESCRIPTOR_SETS: usize = MAX_CACHED_IMAGES + 1;
 // Vertex layout (must match shaders/image_vert.spv)
 // ---------------------------------------------------------------------------
 
-/// Per-vertex data: screen-space position + UV texture coordinate.
+/// Per-vertex data: screen-space position, UV texture coordinate, and a tint the
+/// texel is multiplied by (white and opaque draws the picture as it is).
 #[repr(C)]
 struct ImageVertex {
     pos: [f32; 2],
     tex_coord: [f32; 2],
+    tint: [f32; 4],
 }
+
+/// The tint that leaves a picture as it is.
+const NO_TINT: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 
 // ---------------------------------------------------------------------------
 // Cache entry
@@ -77,6 +82,8 @@ pub(crate) struct CachedTexture {
 struct ImageDraw {
     slot: usize,
     vertex_offset: u32,
+    /// Six for one picture, more for a run of quads on one texture.
+    vertex_count: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -189,7 +196,7 @@ impl ImageRenderer {
                 .binding(0)
                 .stride(stride)
                 .input_rate(vk::VertexInputRate::VERTEX);
-            // pos@0(8B), texCoord@8(8B)
+            // pos@0(8B), texCoord@8(8B), tint@16(16B)
             let attr_descs = [
                 vk::VertexInputAttributeDescription::default()
                     .location(0)
@@ -201,6 +208,11 @@ impl ImageRenderer {
                     .binding(0)
                     .format(vk::Format::R32G32_SFLOAT)
                     .offset(8),
+                vk::VertexInputAttributeDescription::default()
+                    .location(2)
+                    .binding(0)
+                    .format(vk::Format::R32G32B32A32_SFLOAT)
+                    .offset(16),
             ];
 
             let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
@@ -356,31 +368,38 @@ impl ImageRenderer {
             self.vertices.push(ImageVertex {
                 pos: [x0, y0],
                 tex_coord: [0.0, 0.0],
+                tint: NO_TINT,
             });
             self.vertices.push(ImageVertex {
                 pos: [x1, y0],
                 tex_coord: [1.0, 0.0],
+                tint: NO_TINT,
             });
             self.vertices.push(ImageVertex {
                 pos: [x1, y1],
                 tex_coord: [1.0, 1.0],
+                tint: NO_TINT,
             });
             self.vertices.push(ImageVertex {
                 pos: [x0, y0],
                 tex_coord: [0.0, 0.0],
+                tint: NO_TINT,
             });
             self.vertices.push(ImageVertex {
                 pos: [x1, y1],
                 tex_coord: [1.0, 1.0],
+                tint: NO_TINT,
             });
             self.vertices.push(ImageVertex {
                 pos: [x0, y1],
                 tex_coord: [0.0, 1.0],
+                tint: NO_TINT,
             });
 
             self.draws.push(ImageDraw {
                 slot,
                 vertex_offset,
+                vertex_count: VERTS_PER_QUAD as u32,
             });
         }
     }
@@ -428,51 +447,52 @@ impl ImageRenderer {
             self.vertices.push(ImageVertex {
                 pos: [x0, y0],
                 tex_coord: [0.0, v0],
+                tint: NO_TINT,
             });
             self.vertices.push(ImageVertex {
                 pos: [x1, y0],
                 tex_coord: [1.0, v0],
+                tint: NO_TINT,
             });
             self.vertices.push(ImageVertex {
                 pos: [x1, y1],
                 tex_coord: [1.0, v1],
+                tint: NO_TINT,
             });
             self.vertices.push(ImageVertex {
                 pos: [x0, y0],
                 tex_coord: [0.0, v0],
+                tint: NO_TINT,
             });
             self.vertices.push(ImageVertex {
                 pos: [x1, y1],
                 tex_coord: [1.0, v1],
+                tint: NO_TINT,
             });
             self.vertices.push(ImageVertex {
                 pos: [x0, y1],
                 tex_coord: [0.0, v1],
+                tint: NO_TINT,
             });
 
             self.draws.push(ImageDraw {
                 slot,
                 vertex_offset,
+                vertex_count: VERTS_PER_QUAD as u32,
             });
         }
     }
 
-    /// Upload vertices and issue one draw call per queued image.
+    /// Copy this frame's vertices to the GPU. Returns how many draws there are.
     ///
     /// # Safety
     ///
-    /// `command_buffer` must be recording, inside the render pass this was made for.
-    pub unsafe fn draw_images(
-        &self,
-        device: &ash::Device,
-        cb: vk::CommandBuffer,
-        extent: vk::Extent2D,
-    ) {
+    /// No command buffer that the GPU is still executing may be drawing from this buffer.
+    pub unsafe fn upload(&self, device: &ash::Device) -> usize {
         unsafe {
             if self.draws.is_empty() {
-                return;
+                return 0;
             }
-
             let upload_size =
                 (std::mem::size_of::<ImageVertex>() * self.vertices.len()) as vk::DeviceSize;
             let ptr = device
@@ -485,7 +505,31 @@ impl ImageRenderer {
                 .unwrap() as *mut ImageVertex;
             ptr::copy_nonoverlapping(self.vertices.as_ptr(), ptr, self.vertices.len());
             device.unmap_memory(self.vertex_buffer_memory);
+            self.draws.len()
+        }
+    }
 
+    /// Issue one draw call per queued picture in `range` (indices into this frame's
+    /// draws).
+    ///
+    /// # Safety
+    ///
+    /// `command_buffer` must be recording, inside the render pass this was made for, and
+    /// [`Self::upload`] must have been called for this frame.
+    pub unsafe fn draw_range(
+        &self,
+        device: &ash::Device,
+        cb: vk::CommandBuffer,
+        extent: vk::Extent2D,
+        range: std::ops::Range<usize>,
+    ) {
+        unsafe {
+            let Some(draws) = self.draws.get(range) else {
+                return;
+            };
+            if draws.is_empty() {
+                return;
+            }
             let screen = [extent.width as f32, extent.height as f32];
             device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipeline);
             device.cmd_push_constants(
@@ -495,12 +539,9 @@ impl ImageRenderer {
                 0,
                 std::slice::from_raw_parts(screen.as_ptr() as *const u8, 8),
             );
+            device.cmd_bind_vertex_buffers(cb, 0, &[self.vertex_buffer], &[0]);
 
-            let bufs = [self.vertex_buffer];
-            let offs = [0u64];
-            device.cmd_bind_vertex_buffers(cb, 0, &bufs, &offs);
-
-            for draw in &self.draws {
+            for draw in draws {
                 device.cmd_bind_descriptor_sets(
                     cb,
                     vk::PipelineBindPoint::GRAPHICS,
@@ -509,9 +550,14 @@ impl ImageRenderer {
                     &[self.descriptor_sets[draw.slot]],
                     &[],
                 );
-                device.cmd_draw(cb, VERTS_PER_QUAD as u32, 1, draw.vertex_offset, 0);
+                device.cmd_draw(cb, draw.vertex_count, 1, draw.vertex_offset, 0);
             }
         }
+    }
+
+    /// How many pictures this frame draws, for [`crate::render::begin_layer`].
+    pub fn draw_count(&self) -> usize {
+        self.draws.len()
     }
 
     // ---- Cleanup -------------------------------------------------------------
@@ -612,6 +658,22 @@ impl ImageRenderer {
         clip_top: f32,
         clip_bottom: f32,
     ) -> bool {
+        self.prepare_picture_xf(path, bx, fit, clip_top, clip_bottom, NO_TINT, glam::Affine2::IDENTITY)
+    }
+
+    /// [`Self::prepare_picture`], tinted by `tint` (RGBA, the alpha is the opacity) and
+    /// with its corners moved by `xf`, which maps screen pixels to screen pixels.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_picture_xf(
+        &mut self,
+        path: &str,
+        bx: [f32; 4],
+        fit: crate::style::ObjectFit,
+        clip_top: f32,
+        clip_bottom: f32,
+        tint: [f32; 4],
+        xf: glam::Affine2,
+    ) -> bool {
         if self.draws.len() >= MAX_DRAWS || self.broken.contains(path) {
             return false;
         }
@@ -657,11 +719,13 @@ impl ImageRenderer {
             ([x1, y1], [u1, v1]),
             ([x0, y1], [u0, v1]),
         ] {
-            self.vertices.push(ImageVertex { pos, tex_coord });
+            let pos = xf.transform_point2(glam::Vec2::from(pos)).to_array();
+            self.vertices.push(ImageVertex { pos, tex_coord, tint });
         }
         self.draws.push(ImageDraw {
             slot,
             vertex_offset,
+            vertex_count: VERTS_PER_QUAD as u32,
         });
         true
     }
@@ -782,11 +846,16 @@ impl ImageRenderer {
             ([x1, y1], [u1, v1]),
             ([x0, y1], [u0, v1]),
         ] {
-            self.vertices.push(ImageVertex { pos, tex_coord });
+            self.vertices.push(ImageVertex {
+                pos,
+                tex_coord,
+                tint: NO_TINT,
+            });
         }
         self.draws.push(ImageDraw {
             slot: VIDEO_SLOT,
             vertex_offset,
+            vertex_count: VERTS_PER_QUAD as u32,
         });
         true
     }

@@ -1059,6 +1059,10 @@ pub struct AppRenderer {
     /// When true the visual output is suppressed (blank screen). Navigation,
     /// FFON state, and AccessKit/screen-reader output continue to work normally.
     pub privacy_blank: bool,
+    /// The reduce motion setting: every animation and transition holds still.
+    pub reduce_motion: bool,
+    /// The clocks of what moves on screen, see [`crate::motion`].
+    pub motion: crate::motion::Motion,
     /// See [`LineNumbers`].
     pub line_numbers: LineNumbers,
 
@@ -1378,6 +1382,8 @@ impl AppRenderer {
             typed_speech: None,
             typed_speech_seq: 0,
             privacy_blank: false,
+            reduce_motion: false,
+            motion: crate::motion::Motion::default(),
             line_numbers: LineNumbers::None,
             manual: ManualText::default(),
             single_page: false,
@@ -2412,6 +2418,9 @@ pub struct AppState {
     pub font_renderer: Option<crate::text::FontRenderer>,
     pub rect_renderer: Option<crate::rectangle::RectangleRenderer>,
     pub image_renderer: Option<crate::image::ImageRenderer>,
+    /// Where this frame's layers begin, see [`crate::render::begin_layer`]. Empty for a
+    /// frame of one layer, which is most of them.
+    pub layers: Vec<crate::render::LayerMark>,
     /// The video open in the big view, if any.
     pub video: Option<crate::video::Active>,
 

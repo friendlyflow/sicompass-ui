@@ -4,7 +4,10 @@ layout(location = 0) in vec2 inPosition;
 layout(location = 1) in vec4 inColor;
 layout(location = 2) in vec2 inCornerRadius;
 layout(location = 3) in vec2 inRectSize;
-layout(location = 4) in vec2 inRectOrigin;
+// The vertex in the rectangle's own space, (0, 0) at its top left. Sent per
+// vertex rather than worked out from the position, so a turned rectangle keeps
+// its shape.
+layout(location = 4) in vec2 inLocal;
 
 layout(push_constant) uniform PushConstants {
     float screenWidth;
@@ -22,7 +25,7 @@ void main() {
 
     gl_Position = vec4(x, y, 0.0, 1.0);
     fragColor = inColor;
-    fragPos = inPosition - inRectOrigin;  // Convert to local coordinates
+    fragPos = inLocal;
     fragCornerRadius = inCornerRadius;
     fragRectSize = inRectSize;
 }

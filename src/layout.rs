@@ -90,6 +90,9 @@ pub struct ListItem {
     pub style: std::sync::Arc<RowStyle>,
     /// The row's markup, for a row of boxes.
     pub markup: Option<String>,
+    /// Which row this is to the motion clock: its place in the tree and its text, see
+    /// `motion::row_hash`. Zero for a row with nothing that moves.
+    pub row_key: u64,
 }
 
 /// A row's box in pixels: what its style adds around its text, on all four sides,

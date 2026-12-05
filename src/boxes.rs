@@ -306,6 +306,9 @@ pub(crate) struct Placed {
     /// What is behind this box: its own background, else that of the box around it.
     pub backdrop: Option<u32>,
     pub content: PlacedContent,
+    /// The box this one is inside, by index in [`RowLayout::boxes`]. A transform or an
+    /// opacity applies to what is inside too.
+    pub parent: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -340,6 +343,8 @@ pub(crate) struct TargetRect {
     pub outline: f32,
     /// The frame's colour, `None` for the palette's.
     pub outline_color: Option<u32>,
+    /// The box the target is, by index in [`RowLayout::boxes`], so its frame moves with it.
+    pub box_index: u16,
 }
 
 /// A row of boxes, placed.
@@ -351,6 +356,8 @@ pub(crate) struct RowLayout {
     pub boxes: Vec<Placed>,
     /// By target index, as `markup::targets` numbers them.
     pub targets: Vec<TargetRect>,
+    /// Some box moves, fades or may: the row is drawn through `motion` every frame.
+    pub moving: bool,
 }
 
 /// What laying out a row needs to know.
@@ -411,7 +418,7 @@ fn to_tracks(tracks: &[Length], cx: &LengthContext) -> Vec<GridTemplateComponent
         .collect()
 }
 
-fn length_context(style: &Style, env: &StyleEnv, column: f32) -> LengthContext {
+pub(crate) fn length_context(style: &Style, env: &StyleEnv, column: f32) -> LengthContext {
     LengthContext {
         em: env.base_em * style.font_scale,
         ch: env.base_ch * style.font_scale,
@@ -560,6 +567,9 @@ impl<'a, 'c> Planner<'a, 'c> {
     }
 }
 
+/// What taffy's rounding to whole pixels can take from a box's width.
+const ROUNDING_SLACK: f32 = 1.0;
+
 fn widest_line(fr: &FontRenderer, text: &str, scale: f32) -> f32 {
     text.split('\n')
         .map(|line| fr.measure_text_width(line, scale))
@@ -642,7 +652,14 @@ struct Collector<'a, 'c> {
 }
 
 impl Collector<'_, '_> {
-    fn collect(&mut self, pending: &Pending<'_>, origin: (f32, f32), behind: Option<u32>) {
+    fn collect(
+        &mut self,
+        pending: &Pending<'_>,
+        origin: (f32, f32),
+        behind: Option<u32>,
+        parent: Option<u16>,
+    ) {
+        let index = u16::try_from(self.boxes.len()).unwrap_or(u16::MAX);
         let layout = self.tree.layout(pending.id).expect("taffy layout");
         let (x, y) = (origin.0 + layout.location.x, origin.1 + layout.location.y);
         let (w, h) = (layout.size.width, layout.size.height);
@@ -662,7 +679,10 @@ impl Collector<'_, '_> {
             Content::Container => PlacedContent::Container,
             Content::Text { text, runs } => {
                 let scale = self.cx.scale * node.style.font_scale;
-                let content_w = (w - inset[1] - inset[3]).max(1.0);
+                // Taffy rounds each edge to a whole pixel, which can take up to one
+                // pixel from the width the text was measured at. Without it back, a
+                // line that fitted would wrap here into a line the box has no room for.
+                let content_w = (w - inset[1] - inset[3]).max(1.0) + ROUNDING_SLACK;
                 let lines = self
                     .cx
                     .fr
@@ -698,6 +718,7 @@ impl Collector<'_, '_> {
             h,
             outline,
             outline_color: node.outline.and_then(|o| o.color),
+            box_index: index,
         };
         self.targets.extend(std::iter::repeat_n(rect, node.targets));
         self.boxes.push(Placed {
@@ -711,9 +732,10 @@ impl Collector<'_, '_> {
             radius: px(node.style.border_radius),
             backdrop,
             content,
+            parent,
         });
         for child in &pending.children {
-            self.collect(child, (x, y), backdrop);
+            self.collect(child, (x, y), backdrop, Some(index));
         }
     }
 }
@@ -737,9 +759,14 @@ pub(crate) fn layout(
         mut tree, leaves, ..
     } = planner;
     // The row is as wide as it is given, whatever its own style says: that is the
-    // column, and `max-width` already narrowed it.
+    // column, and `max-width` already narrowed it. Its own margins are kept inside
+    // that, so a card can leave room round itself, for a transform that grows it.
+    let root_cx = length_context(&root.style, cx.env, width);
+    let side = |len: Length| len.px(&root_cx).unwrap_or(0.0).max(0.0);
+    let (left, right) = (side(root.style.margin[3]), side(root.style.margin[1]));
+    let (above, below) = (side(root.style.margin[0]), side(root.style.margin[2]));
     let mut style = tree.style(pending.id).expect("root style").clone();
-    style.size.width = length(width);
+    style.size.width = length((width - left - right).max(0.0));
     let _ = tree.set_style(pending.id, style);
     let fr = cx.fr;
     let _ = tree.compute_layout_with_measure(
@@ -760,13 +787,19 @@ pub(crate) fn layout(
         boxes: Vec::new(),
         targets: Vec::new(),
     };
-    collector.collect(&pending, (0.0, 0.0), None);
-    let height = collector.boxes.first().map_or(0.0, |root| root.h);
+    // Taffy puts the root at its origin, margins or not.
+    collector.collect(&pending, (left, above), None, None);
+    let height = collector
+        .boxes
+        .first()
+        .map_or(0.0, |root| root.y + root.h + below);
+    let moving = collector.boxes.iter().any(|b| b.style.motion.is_active());
     RowLayout {
         width,
         height,
         boxes: collector.boxes,
         targets: collector.targets,
+        moving,
     }
 }
 
@@ -805,7 +838,7 @@ pub(crate) fn layout_row(
         line_height.to_bits(),
         env.base_em.to_bits(),
         env.px_scale.to_bits(),
-        env.scheme as u8,
+        env.scheme as u8 | (env.reduce_motion as u8) << 1,
     );
     if let Some(found) = sheets.box_cache.borrow().get(&key) {
         return std::sync::Arc::clone(found);
@@ -872,7 +905,8 @@ pub(crate) fn line_x(placed: &Placed, fr: &FontRenderer, line: &str, scale: f32)
 }
 
 /// Whether a row of markup is one of boxes: it has a grid or flex container, a video,
-/// or several images. A row of text with one picture is an ordinary image row.
+/// several images, or an element that moves or fades. A row of text with one picture is
+/// an ordinary image row.
 pub(crate) fn needs_boxes(
     nodes: &[Node],
     sheets: &Sheets,
@@ -902,7 +936,11 @@ pub(crate) fn needs_boxes(
                 return false;
             };
             path.push(node_of(element));
-            let laid_out = sheets.style_for(path, env).display != Display::Block
+            let style = sheets.style_for(path, env);
+            // Something that moves or fades is drawn box by box, which is what carries
+            // each element's own style to the screen.
+            let laid_out = style.display != Display::Block
+                || style.motion.is_active()
                 || containers(&element.children, sheets, env, path);
             path.pop();
             laid_out
@@ -964,6 +1002,52 @@ mod tests {
             .iter()
             .filter(|b| matches!(b.content, PlacedContent::Media { .. }))
             .collect()
+    }
+
+    #[test]
+    fn an_element_that_moves_makes_a_row_of_boxes() {
+        let still = sheets(".card { background: #123 }");
+        let moving = sheets(
+            "@keyframes glow { to { background: #456 } } .card { animation: glow 4s infinite }",
+        );
+        let faded = sheets(".card { opacity: 0.5 }");
+        let row = r#"<div class="card">Hello</div>"#;
+        let nodes = sicompass_sdk::markup::parse(row);
+        let check = |s: &Sheets| needs_boxes(&nodes, s, &env(), &s.row_path(false));
+        assert!(!check(&still));
+        assert!(check(&moving));
+        assert!(check(&faded));
+    }
+
+    /// Motion only paints: the layout of a row is the same with an animation as without.
+    #[test]
+    fn motion_never_moves_the_layout() {
+        let row = r#"<div class="dots"><div class="dot">a</div><div class="dot">b</div></div>"#;
+        let base = ".dots { display: flex; gap: 10px } .dot { width: 14px; height: 14px }";
+        let still = laid(base, row, 300.0, &[]);
+        let moving = laid(
+            &format!(
+                "{base} @keyframes wave {{ to {{ transform: translateY(-6px) scale(2) }} }}
+                 .dot {{ animation: wave 1s infinite alternate; opacity: 0.5 }}"
+            ),
+            row,
+            300.0,
+            &[],
+        );
+        let places = |l: &RowLayout| l.boxes.iter().map(|b| (b.x, b.y, b.w, b.h)).collect::<Vec<_>>();
+        assert_eq!(places(&still), places(&moving));
+        assert_eq!((still.width, still.height), (moving.width, moving.height));
+    }
+
+    #[test]
+    fn each_box_knows_the_box_it_is_in() {
+        let row = r#"<div class="a"><div class="b">x</div><img src="p.jpg"></div>"#;
+        let layout = laid(".a { display: flex }", row, 300.0, &[("p.jpg", (10, 10))]);
+        // The flex row, `.b` in it, the text in `.b`, and the picture in the row.
+        let parents: Vec<_> = layout.boxes.iter().map(|b| b.parent).collect();
+        assert_eq!(parents, vec![None, Some(0), Some(1), Some(0)]);
+        let target = layout.targets[0];
+        assert!(matches!(layout.boxes[target.box_index as usize].content, PlacedContent::Media { .. }));
     }
 
     /// Element mode's frame goes inside its target, and what is in the target stays
@@ -1199,6 +1283,58 @@ mod tests {
         assert_eq!((media[0].x, media[1].x), (0.0, 110.0));
         // The third no longer fits on the first line.
         assert_eq!((media[2].x, media[2].y), (0.0, 110.0));
+    }
+
+    /// Taffy rounds a box to whole pixels. A line measured at 950.4 pixels in a box
+    /// rounded to 950 stays one line, as the row's height was worked out for one.
+    #[test]
+    fn a_line_that_just_fits_is_not_wrapped_by_rounding() {
+        let css = ".turn { display: flex; gap: 14px } .square { width: 20px; height: 20px }";
+        let row = r#"<div class="turn"><div class="square"></div><p>The square beside this line turns round, once every three seconds.</p></div>"#;
+        let sheets = sheets(css);
+        let env = StyleEnv {
+            px_scale: 1.75,
+            ..env()
+        };
+        let root = build(row, &sheets, &env, sheets.row_path(false));
+        // 66 characters of 14.4 pixels: 950.4.
+        let fr = make_fr_uniform(14.4);
+        // A line taller than the 35 pixel square, as in the app.
+        let line_height = 36.0;
+        let cx = LayoutCtx {
+            fr: &fr,
+            scale: 1.0,
+            line_height,
+            env: &env,
+        };
+        let layout = layout(&root, 1150.0, &cx, &mut |_| None);
+        let (text, lines) = layout
+            .boxes
+            .iter()
+            .find_map(|b| match &b.content {
+                PlacedContent::Text { lines, .. } => Some((b, lines)),
+                _ => None,
+            })
+            .expect("text");
+        assert!(text.w < 950.4, "the case this is about: {}", text.w);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(layout.height, line_height);
+    }
+
+    /// The element a row is keeps its margins inside the row, the way a box inside
+    /// it does, so a card can leave room round itself.
+    #[test]
+    fn the_row_element_keeps_its_margins_inside_the_row() {
+        let layout = laid(
+            ".card { margin: 6px 12px; padding: 4px }",
+            r#"<div class="card">Hi</div>"#,
+            300.0,
+            &[],
+        );
+        let card = &layout.boxes[0];
+        assert_eq!((card.x, card.y), (12.0, 6.0));
+        assert_eq!((card.w, card.h), (276.0, LH + 8.0));
+        assert_eq!(layout.height, 6.0 + LH + 8.0 + 6.0);
     }
 
     #[test]

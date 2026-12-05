@@ -30,15 +30,30 @@ fn warn_rect_overflow() {
 
 /// Per-vertex data for the rectangle pipeline.
 /// Attribute layout: pos(vec2)@0, color(vec4)@8, cornerRadius(vec2)@24,
-///                   rectSize(vec2)@32, rectOrigin(vec2)@40
+///                   rectSize(vec2)@32, local(vec2)@40
 #[repr(C)]
 pub struct RectVertex {
     pub pos: [f32; 2],           // screen-space pixel position
     pub color: [f32; 4],         // RGBA
     pub corner_radius: [f32; 2], // x=radius, y=unused
     pub rect_size: [f32; 2],     // width, height
-    pub rect_origin: [f32; 2],   // top-left corner (minX, minY)
+    /// This corner in the rectangle's own space, (0, 0) at its top left. The shape is
+    /// cut there, so a rotated or scaled rectangle keeps its rounded corners.
+    pub local: [f32; 2],
 }
+
+/// `0xRRGGBBAA` as the shader's RGBA floats.
+fn rgba(color: u32) -> [f32; 4] {
+    [
+        ((color >> 24) & 0xFF) as f32 / 255.0,
+        ((color >> 16) & 0xFF) as f32 / 255.0,
+        ((color >> 8) & 0xFF) as f32 / 255.0,
+        (color & 0xFF) as f32 / 255.0,
+    ]
+}
+
+/// Neutral SDF for strokes: a rectangle so big the fragment shader fills every pixel.
+const STROKE_SIZE: [f32; 2] = [10000.0, 10000.0];
 
 // ---------------------------------------------------------------------------
 // RectangleRenderer
@@ -96,7 +111,7 @@ impl RectangleRenderer {
                 .binding(0)
                 .stride(stride)
                 .input_rate(vk::VertexInputRate::VERTEX);
-            // Offsets: pos@0(8B), color@8(16B), cornerRadius@24(8B), rectSize@32(8B), rectOrigin@40(8B)
+            // Offsets: pos@0(8B), color@8(16B), cornerRadius@24(8B), rectSize@32(8B), local@40(8B)
             let attr_descs = [
                 vk::VertexInputAttributeDescription::default()
                     .location(0)
@@ -230,68 +245,60 @@ impl RectangleRenderer {
         color: u32,
         corner_radius: f32,
     ) {
-        if self.vertices.len() >= MAX_RECT_VERTICES {
+        self.prepare_rectangle_xf(x, y, width, height, color, corner_radius, glam::Affine2::IDENTITY);
+    }
+
+    /// Append a filled rectangle moved, scaled or turned by `xf`, which maps screen
+    /// pixels to screen pixels (so a turn about the box's centre includes the
+    /// translation to and from it). The corner radius is cut in the box's own space.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_rectangle_xf(
+        &mut self,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        color: u32,
+        corner_radius: f32,
+        xf: glam::Affine2,
+    ) {
+        let max_r = (width.min(height) * 0.5).min(corner_radius);
+        let corners = [[x, y], [x + width, y], [x + width, y + height], [x, y + height]]
+            .map(|p| xf.transform_point2(glam::Vec2::from(p)).to_array());
+        let locals = [[0.0, 0.0], [width, 0.0], [width, height], [0.0, height]];
+        self.push_quad(corners, locals, rgba(color), [max_r, 0.0], [width, height]);
+    }
+
+    /// Push the two triangles of the quad `corners` (clockwise from the top left),
+    /// whose own-space coordinates are `locals`.
+    fn push_quad(
+        &mut self,
+        corners: [[f32; 2]; 4],
+        locals: [[f32; 2]; 4],
+        color: [f32; 4],
+        corner_radius: [f32; 2],
+        rect_size: [f32; 2],
+    ) {
+        if self.vertices.len() + 6 > MAX_RECT_VERTICES {
             warn_rect_overflow();
             return;
         }
+        for i in [0, 1, 2, 0, 2, 3] {
+            self.vertices.push(RectVertex {
+                pos: corners[i],
+                color,
+                corner_radius,
+                rect_size,
+                local: locals[i],
+            });
+        }
+    }
 
-        let r = ((color >> 24) & 0xFF) as f32 / 255.0;
-        let g = ((color >> 16) & 0xFF) as f32 / 255.0;
-        let b = ((color >> 8) & 0xFF) as f32 / 255.0;
-        let a = (color & 0xFF) as f32 / 255.0;
-        let col = [r, g, b, a];
-
-        let max_r = (width.min(height) * 0.5).min(corner_radius);
-        let cr = [max_r, 0.0];
-        let rs = [width, height];
-        let ro = [x, y];
-
-        let (x0, y0, x1, y1) = (x, y, x + width, y + height);
-
-        // Triangle 1
-        self.vertices.push(RectVertex {
-            pos: [x0, y0],
-            color: col,
-            corner_radius: cr,
-            rect_size: rs,
-            rect_origin: ro,
-        });
-        self.vertices.push(RectVertex {
-            pos: [x1, y0],
-            color: col,
-            corner_radius: cr,
-            rect_size: rs,
-            rect_origin: ro,
-        });
-        self.vertices.push(RectVertex {
-            pos: [x1, y1],
-            color: col,
-            corner_radius: cr,
-            rect_size: rs,
-            rect_origin: ro,
-        });
-        // Triangle 2
-        self.vertices.push(RectVertex {
-            pos: [x0, y0],
-            color: col,
-            corner_radius: cr,
-            rect_size: rs,
-            rect_origin: ro,
-        });
-        self.vertices.push(RectVertex {
-            pos: [x1, y1],
-            color: col,
-            corner_radius: cr,
-            rect_size: rs,
-            rect_origin: ro,
-        });
-        self.vertices.push(RectVertex {
-            pos: [x0, y1],
-            color: col,
-            corner_radius: cr,
-            rect_size: rs,
-            rect_origin: ro,
-        });
+    /// Push a stroke quad: the SDF is neutral, so every pixel of it is filled.
+    fn push_stroke(&mut self, corners: [[f32; 2]; 4], color: [f32; 4]) {
+        // With the shape's origin at the screen's, a corner's own coordinate is its
+        // screen position, which the huge neutral rectangle always contains.
+        self.push_quad(corners, corners, color, [0.0, 0.0], STROKE_SIZE);
     }
 
     /// Append a checkmark (tick) shape — two stroke quads using the Heroicons check path.
@@ -302,133 +309,23 @@ impl RectangleRenderer {
             warn_rect_overflow();
             return;
         }
-
-        let r = ((color >> 24) & 0xFF) as f32 / 255.0;
-        let g = ((color >> 16) & 0xFF) as f32 / 255.0;
-        let b = ((color >> 8) & 0xFF) as f32 / 255.0;
-        let a = (color & 0xFF) as f32 / 255.0;
-        let col = [r, g, b, a];
+        let col = rgba(color);
 
         // Scale from 24×24 Heroicons viewbox to actual size
         let s = size / 24.0;
 
         // Heroicons check path: M4.5 12.75l6 6 9-13.5
-        let ax = x + 4.5 * s;
-        let ay = y + 12.75 * s;
-        let bx = x + 10.5 * s;
-        let by = y + 18.75 * s;
-        let cx = x + 19.5 * s;
-        let cy = y + 5.25 * s;
+        let a = [x + 4.5 * s, y + 12.75 * s];
+        let b = [x + 10.5 * s, y + 18.75 * s];
+        let c = [x + 19.5 * s, y + 5.25 * s];
+        let half = s;
 
-        let thickness = 2.0 * s;
-        let half = thickness * 0.5;
-
-        // Perpendicular offsets for segment A→B
-        let dx1 = bx - ax;
-        let dy1 = by - ay;
-        let len1 = (dx1 * dx1 + dy1 * dy1).sqrt();
-        let nx1 = -dy1 / len1 * half;
-        let ny1 = dx1 / len1 * half;
-
-        // Perpendicular offsets for segment B→C
-        let dx2 = cx - bx;
-        let dy2 = cy - by;
-        let len2 = (dx2 * dx2 + dy2 * dy2).sqrt();
-        let nx2 = -dy2 / len2 * half;
-        let ny2 = dx2 / len2 * half;
-
-        // Neutralize SDF — use a huge rect so the fragment shader draws all pixels
-        let cr = [0.0_f32, 0.0];
-        let rs = [10000.0_f32, 10000.0];
-        let ro = [0.0_f32, 0.0];
-
-        // Quad 1: segment A→B (short downstroke)
-        self.vertices.push(RectVertex {
-            pos: [ax + nx1, ay + ny1],
-            color: col,
-            corner_radius: cr,
-            rect_size: rs,
-            rect_origin: ro,
-        });
-        self.vertices.push(RectVertex {
-            pos: [ax - nx1, ay - ny1],
-            color: col,
-            corner_radius: cr,
-            rect_size: rs,
-            rect_origin: ro,
-        });
-        self.vertices.push(RectVertex {
-            pos: [bx - nx1, by - ny1],
-            color: col,
-            corner_radius: cr,
-            rect_size: rs,
-            rect_origin: ro,
-        });
-        self.vertices.push(RectVertex {
-            pos: [ax + nx1, ay + ny1],
-            color: col,
-            corner_radius: cr,
-            rect_size: rs,
-            rect_origin: ro,
-        });
-        self.vertices.push(RectVertex {
-            pos: [bx - nx1, by - ny1],
-            color: col,
-            corner_radius: cr,
-            rect_size: rs,
-            rect_origin: ro,
-        });
-        self.vertices.push(RectVertex {
-            pos: [bx + nx1, by + ny1],
-            color: col,
-            corner_radius: cr,
-            rect_size: rs,
-            rect_origin: ro,
-        });
-
-        // Quad 2: segment B→C (long upstroke)
-        self.vertices.push(RectVertex {
-            pos: [bx + nx2, by + ny2],
-            color: col,
-            corner_radius: cr,
-            rect_size: rs,
-            rect_origin: ro,
-        });
-        self.vertices.push(RectVertex {
-            pos: [bx - nx2, by - ny2],
-            color: col,
-            corner_radius: cr,
-            rect_size: rs,
-            rect_origin: ro,
-        });
-        self.vertices.push(RectVertex {
-            pos: [cx - nx2, cy - ny2],
-            color: col,
-            corner_radius: cr,
-            rect_size: rs,
-            rect_origin: ro,
-        });
-        self.vertices.push(RectVertex {
-            pos: [bx + nx2, by + ny2],
-            color: col,
-            corner_radius: cr,
-            rect_size: rs,
-            rect_origin: ro,
-        });
-        self.vertices.push(RectVertex {
-            pos: [cx - nx2, cy - ny2],
-            color: col,
-            corner_radius: cr,
-            rect_size: rs,
-            rect_origin: ro,
-        });
-        self.vertices.push(RectVertex {
-            pos: [cx + nx2, cy + ny2],
-            color: col,
-            corner_radius: cr,
-            rect_size: rs,
-            rect_origin: ro,
-        });
+        // Segment A→B (short downstroke), then B→C (long upstroke).
+        for (p, q) in [(a, b), (b, c)] {
+            if let Some(corners) = stroke_corners(p, q, half) {
+                self.push_stroke(corners, col);
+            }
+        }
     }
 
     /// Append a straight stroke (thick line segment) from `(x0, y0)` to
@@ -437,93 +334,26 @@ impl RectangleRenderer {
     /// axis-aligned `prepare_rectangle` can't). Used to draw the custom titlebar
     /// control icons as strokes.
     pub fn prepare_line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, thickness: f32, color: u32) {
-        if self.vertices.len() + 6 > MAX_RECT_VERTICES {
-            warn_rect_overflow();
-            return;
+        if let Some(corners) = stroke_corners([x0, y0], [x1, y1], thickness * 0.5) {
+            self.push_stroke(corners, rgba(color));
         }
-
-        let dx = x1 - x0;
-        let dy = y1 - y0;
-        let len = (dx * dx + dy * dy).sqrt();
-        if len <= f32::EPSILON {
-            return;
-        }
-
-        let r = ((color >> 24) & 0xFF) as f32 / 255.0;
-        let g = ((color >> 16) & 0xFF) as f32 / 255.0;
-        let b = ((color >> 8) & 0xFF) as f32 / 255.0;
-        let a = (color & 0xFF) as f32 / 255.0;
-        let col = [r, g, b, a];
-
-        let half = thickness * 0.5;
-        let nx = -dy / len * half;
-        let ny = dx / len * half;
-
-        // Neutralize SDF — a huge rect makes the fragment shader fill all pixels.
-        let cr = [0.0_f32, 0.0];
-        let rs = [10000.0_f32, 10000.0];
-        let ro = [0.0_f32, 0.0];
-
-        self.vertices.push(RectVertex {
-            pos: [x0 + nx, y0 + ny],
-            color: col,
-            corner_radius: cr,
-            rect_size: rs,
-            rect_origin: ro,
-        });
-        self.vertices.push(RectVertex {
-            pos: [x0 - nx, y0 - ny],
-            color: col,
-            corner_radius: cr,
-            rect_size: rs,
-            rect_origin: ro,
-        });
-        self.vertices.push(RectVertex {
-            pos: [x1 - nx, y1 - ny],
-            color: col,
-            corner_radius: cr,
-            rect_size: rs,
-            rect_origin: ro,
-        });
-        self.vertices.push(RectVertex {
-            pos: [x0 + nx, y0 + ny],
-            color: col,
-            corner_radius: cr,
-            rect_size: rs,
-            rect_origin: ro,
-        });
-        self.vertices.push(RectVertex {
-            pos: [x1 - nx, y1 - ny],
-            color: col,
-            corner_radius: cr,
-            rect_size: rs,
-            rect_origin: ro,
-        });
-        self.vertices.push(RectVertex {
-            pos: [x1 + nx, y1 + ny],
-            color: col,
-            corner_radius: cr,
-            rect_size: rs,
-            rect_origin: ro,
-        });
     }
 
-    /// Upload vertices and issue draw command.
+    /// How many vertices this frame has, for [`crate::render::begin_layer`].
+    pub fn vertex_count(&self) -> usize {
+        self.vertices.len()
+    }
+
+    /// Copy this frame's vertices to the GPU. Returns how many there are.
     ///
     /// # Safety
     ///
-    /// `command_buffer` must be recording, inside the render pass this was made for.
-    pub unsafe fn draw_rectangles(
-        &self,
-        device: &ash::Device,
-        cb: vk::CommandBuffer,
-        extent: vk::Extent2D,
-    ) {
+    /// No command buffer that the GPU is still executing may be drawing from this buffer.
+    pub unsafe fn upload(&self, device: &ash::Device) -> usize {
         unsafe {
             if self.vertices.is_empty() {
-                return;
+                return 0;
             }
-
             let upload_size =
                 (std::mem::size_of::<RectVertex>() * self.vertices.len()) as vk::DeviceSize;
             let ptr = device
@@ -536,7 +366,27 @@ impl RectangleRenderer {
                 .unwrap() as *mut RectVertex;
             std::ptr::copy_nonoverlapping(self.vertices.as_ptr(), ptr, self.vertices.len());
             device.unmap_memory(self.vertex_buffer_memory);
+            self.vertices.len()
+        }
+    }
 
+    /// Draw the uploaded vertices in `range`.
+    ///
+    /// # Safety
+    ///
+    /// `command_buffer` must be recording, inside the render pass this was made for, and
+    /// [`Self::upload`] must have been called for this frame.
+    pub unsafe fn draw_range(
+        &self,
+        device: &ash::Device,
+        cb: vk::CommandBuffer,
+        extent: vk::Extent2D,
+        range: std::ops::Range<usize>,
+    ) {
+        unsafe {
+            if range.is_empty() {
+                return;
+            }
             let screen = [extent.width as f32, extent.height as f32];
             device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipeline);
             device.cmd_push_constants(
@@ -546,10 +396,8 @@ impl RectangleRenderer {
                 0,
                 std::slice::from_raw_parts(screen.as_ptr() as *const u8, 8),
             );
-            let bufs = [self.vertex_buffer];
-            let offs = [0u64];
-            device.cmd_bind_vertex_buffers(cb, 0, &bufs, &offs);
-            device.cmd_draw(cb, self.vertices.len() as u32, 1, 0, 0);
+            device.cmd_bind_vertex_buffers(cb, 0, &[self.vertex_buffer], &[0]);
+            device.cmd_draw(cb, range.len() as u32, 1, range.start as u32, 0);
         }
     }
 
@@ -565,5 +413,39 @@ impl RectangleRenderer {
             device.destroy_buffer(self.vertex_buffer, None);
             device.free_memory(self.vertex_buffer_memory, None);
         }
+    }
+}
+
+/// The quad of a stroke from `p` to `q`, `half` thick on each side, or `None` for a
+/// segment of no length.
+fn stroke_corners(p: [f32; 2], q: [f32; 2], half: f32) -> Option<[[f32; 2]; 4]> {
+    let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+    let len = (dx * dx + dy * dy).sqrt();
+    if len <= f32::EPSILON {
+        return None;
+    }
+    let (nx, ny) = (-dy / len * half, dx / len * half);
+    Some([
+        [p[0] + nx, p[1] + ny],
+        [p[0] - nx, p[1] - ny],
+        [q[0] - nx, q[1] - ny],
+        [q[0] + nx, q[1] + ny],
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rgba_reads_each_byte() {
+        assert_eq!(rgba(0xFF_00_80_40), [1.0, 0.0, 128.0 / 255.0, 64.0 / 255.0]);
+    }
+
+    #[test]
+    fn a_stroke_is_as_thick_as_asked_across_its_length() {
+        let c = stroke_corners([0.0, 0.0], [10.0, 0.0], 1.5).unwrap();
+        assert_eq!(c, [[0.0, 1.5], [0.0, -1.5], [10.0, -1.5], [10.0, 1.5]]);
+        assert!(stroke_corners([3.0, 3.0], [3.0, 3.0], 1.0).is_none());
     }
 }

@@ -43,6 +43,7 @@ pub mod in_element;
 pub mod layout;
 pub mod list;
 pub mod live_search;
+pub mod motion;
 pub mod pointer;
 pub mod provider;
 pub mod rectangle;

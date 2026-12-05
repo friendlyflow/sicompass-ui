@@ -34,6 +34,7 @@ pub const KEY_FONT_SCALE: &str = "fontScale";
 pub const KEY_COLOR_SCHEME: &str = "colorScheme";
 pub const KEY_LANGUAGE: &str = "language";
 pub const KEY_SHOULDER_SURFING: &str = "shoulderSurfingProtection";
+pub const KEY_REDUCE_MOTION: &str = "reduceMotion";
 
 /// The font-scale radio's options, as stored.
 pub const FONT_SCALES: &[&str] = &["1.00", "1.25", "1.50", "1.75", "2.00", "2.25", "2.50"];
@@ -60,6 +61,8 @@ pub struct AccessibilitySettings {
     /// One of [`LANGUAGES`].
     pub language: Option<String>,
     pub shoulder_surfing_protection: Option<bool>,
+    /// Hold every animation still, see `motion`.
+    pub reduce_motion: Option<bool>,
 }
 
 impl AccessibilitySettings {
@@ -101,6 +104,7 @@ impl AccessibilitySettings {
                 .filter(|s| LANGUAGES.contains(s))
                 .map(str::to_owned),
             shoulder_surfing_protection: obj.get(KEY_SHOULDER_SURFING).and_then(parse_bool),
+            reduce_motion: obj.get(KEY_REDUCE_MOTION).and_then(parse_bool),
         }
     }
 
@@ -123,6 +127,9 @@ impl AccessibilitySettings {
         if let Some(b) = self.shoulder_surfing_protection {
             m.insert(KEY_SHOULDER_SURFING.to_owned(), Value::Bool(b));
         }
+        if let Some(b) = self.reduce_motion {
+            m.insert(KEY_REDUCE_MOTION.to_owned(), Value::Bool(b));
+        }
         m
     }
 
@@ -136,6 +143,7 @@ impl AccessibilitySettings {
             shoulder_surfing_protection: self
                 .shoulder_surfing_protection
                 .or(lower.shoulder_surfing_protection),
+            reduce_motion: self.reduce_motion.or(lower.reduce_motion),
         }
     }
 
@@ -191,7 +199,7 @@ pub fn font_scale_value(stored: Option<&str>) -> f32 {
 }
 
 /// Apply a display setting to the renderer. Returns true if `key` was one of
-/// them (`colorScheme`, `shoulderSurfingProtection`, `fontScale`).
+/// them (`colorScheme`, `shoulderSurfingProtection`, `fontScale`, `reduceMotion`).
 ///
 /// A font-scale change only flags the rebuild: the renderer then asks
 /// [`HostHooks::read_font_scale`](crate::registry::HostHooks::read_font_scale)
@@ -214,6 +222,10 @@ pub fn apply_display(renderer: &mut AppRenderer, key: &str, value: &str) -> bool
             renderer.rebuild_font_renderer = true;
             true
         }
+        KEY_REDUCE_MOTION => {
+            renderer.reduce_motion = value == "true";
+            true
+        }
         _ => false,
     }
 }
@@ -229,6 +241,7 @@ pub const ALL_KEYS: &[&str] = &[
     KEY_COLOR_SCHEME,
     KEY_LANGUAGE,
     KEY_SHOULDER_SURFING,
+    KEY_REDUCE_MOTION,
 ];
 
 /// The accessibility object the login screen and every desicompass session
@@ -257,6 +270,7 @@ impl AccessibilitySettings {
             color_scheme: Some("dark".to_owned()),
             language: Some("en-US".to_owned()),
             shoulder_surfing_protection: Some(false),
+            reduce_motion: Some(false),
         }
     }
 
@@ -269,6 +283,7 @@ impl AccessibilitySettings {
             KEY_COLOR_SCHEME => self.color_scheme.clone(),
             KEY_LANGUAGE => self.language.clone(),
             KEY_SHOULDER_SURFING => self.shoulder_surfing_protection.map(|b| b.to_string()),
+            KEY_REDUCE_MOTION => self.reduce_motion.map(|b| b.to_string()),
             _ => None,
         }
     }
@@ -892,7 +907,7 @@ mod tests {
         let p = write(
             &dir,
             r#"{"screenReader": true, "fontScale": "2.00", "colorScheme": "light",
-                "language": "nl-BE", "shoulderSurfingProtection": false}"#,
+                "language": "nl-BE", "shoulderSurfingProtection": false, "reduceMotion": true}"#,
         );
         assert_eq!(
             AccessibilitySettings::load(&p),
@@ -902,6 +917,7 @@ mod tests {
                 color_scheme: Some("light".to_owned()),
                 language: Some("nl-BE".to_owned()),
                 shoulder_surfing_protection: Some(false),
+                reduce_motion: Some(true),
             }
         );
     }
@@ -972,6 +988,7 @@ mod tests {
             color_scheme: None,
             language: Some("en-US".to_owned()),
             shoulder_surfing_protection: Some(true),
+            reduce_motion: Some(true),
         };
         assert_eq!(AccessibilitySettings::from_object(&s.to_object()), s);
     }
@@ -1002,6 +1019,11 @@ mod tests {
         r.rebuild_font_renderer = false;
         assert!(apply_display(&mut r, KEY_FONT_SCALE, "2.00"));
         assert!(r.rebuild_font_renderer);
+
+        assert!(apply_display(&mut r, KEY_REDUCE_MOTION, "true"));
+        assert!(r.reduce_motion);
+        assert!(apply_display(&mut r, KEY_REDUCE_MOTION, "false"));
+        assert!(!r.reduce_motion);
 
         assert!(!apply_display(&mut r, KEY_LANGUAGE, "nl-BE"));
         assert!(!apply_display(&mut r, KEY_SCREEN_READER, "true"));

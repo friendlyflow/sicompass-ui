@@ -993,6 +993,7 @@ fn update_view(app: &mut AppState) {
             crate::app_state::PaletteTheme::Dark => crate::style::Scheme::Dark,
             crate::app_state::PaletteTheme::Light => crate::style::Scheme::Light,
         },
+        reduce_motion: app.renderer.reduce_motion,
     };
     let list_items: Vec<ListItem> = collect_list_items(&app.renderer, &style_env);
     let list_has_indicators = list_items.iter().any(|ListItem { label, .. }| {
@@ -2137,10 +2138,15 @@ fn update_view(app: &mut AppState) {
     // inside the row, which is also marked by its own highlight.
     // What is drawn behind a row: its border and its background, the cursor's row
     // always having one.
+    let now_ms = crate::handlers::sdl_ticks() as f64;
+    let reduce_motion = app.renderer.reduce_motion;
     for (
         i,
         ListItem {
-            is_selected, style, ..
+            is_selected,
+            style,
+            row_key,
+            ..
         },
     ) in list_items[start_index..]
         .iter()
@@ -2154,7 +2160,8 @@ fn update_view(app: &mut AppState) {
         }
         let row = &rows[i];
         let x = content_x + 4.0 * em_width + row.style.margin[3];
-        let background = row_background(style, false, list_background, &p);
+        let colors = li_colors(style, *row_key, &mut app.renderer.motion, now_ms, reduce_motion, &p);
+        let background = colors.background;
         let radius = row.style.radius;
         let ring = Ring {
             width: row.style.ring,
@@ -2218,7 +2225,7 @@ fn update_view(app: &mut AppState) {
                     inner,
                 );
             } else if border > 0.0 {
-                let color = style.li.border_color.or(style.li.color).unwrap_or(p.text);
+                let color = colors.border;
                 rr.prepare_rectangle(x, row.box_y, row.highlight_w, row.box_h, color, radius);
                 let inner = background.unwrap_or(list_background);
                 rr.prepare_rectangle(
@@ -2254,6 +2261,7 @@ fn update_view(app: &mut AppState) {
             match_pos,
             ext_prefix,
             style,
+            row_key,
             ..
         },
     ) in list_items[start_index..]
@@ -2313,20 +2321,35 @@ fn update_view(app: &mut AppState) {
                     scale,
                     marker,
                 );
+            }
+            // What moves is drawn in a layer of its own, cut to the list, so a box that
+            // slides or grows never paints over the header.
+            if laid.moving {
+                crate::render::begin_layer(app, Some([0.0, chrome_bottom, win_w, win_h - chrome_bottom]));
+            }
+            if let Some(fr) = app.font_renderer.as_mut() {
                 draw_box_row(
                     laid,
                     fr,
                     app.rect_renderer.as_mut(),
                     app.image_renderer.as_mut(),
                     &p,
+                    &mut app.renderer.motion,
                     BoxRowPlace {
                         origin: (content_start_x, top),
                         clip: (chrome_bottom, win_h),
                         row_background: background,
                         ascender,
                         selected_target,
+                        row_key: *row_key,
+                        now_ms,
+                        env: style_env,
+                        reduce_motion: app.renderer.reduce_motion,
                     },
                 );
+            }
+            if laid.moving {
+                crate::render::begin_layer(app, None);
             }
             continue;
         }
@@ -2836,9 +2859,16 @@ fn update_view(app: &mut AppState) {
                 let font = row.style.font_scale;
                 let row_scale = scale * font;
                 let row_line_h = line_height as f32 * font;
-                let background =
-                    row_background(style, false, list_background, &p).unwrap_or(list_background);
-                let wanted = style.li.color;
+                let colors = li_colors(
+                    style,
+                    *row_key,
+                    &mut app.renderer.motion,
+                    now_ms,
+                    app.renderer.reduce_motion,
+                    &p,
+                );
+                let background = colors.background.unwrap_or(list_background);
+                let wanted = colors.color;
                 let text_color = crate::style::readable_color(wanted, background, p.text);
                 let marker = style.marker_color.or(wanted);
                 let marker_color = crate::style::readable_color(marker, background, p.text);
@@ -4284,6 +4314,11 @@ fn collect_list_items(r: &AppRenderer, env: &crate::style::StyleEnv) -> Vec<List
             };
             let boxed = style.boxed && !scrolling;
             let number = crate::list::shown_line_number(r, item, i);
+            let row_key = if boxed || style.li.motion.is_active() {
+                crate::motion::row_hash(&item.id, &item.label)
+            } else {
+                0
+            };
             out.push(ListItem {
                 label: item.label.clone(),
                 line_number: number,
@@ -4305,6 +4340,7 @@ fn collect_list_items(r: &AppRenderer, env: &crate::style::StyleEnv) -> Vec<List
                 } else {
                     None
                 },
+                row_key,
             });
         }
     }
@@ -4339,47 +4375,133 @@ struct BoxRowPlace {
     row_background: u32,
     ascender: f32,
     selected_target: Option<usize>,
+    /// The row, to the motion clock: see [`ListItem::row_key`].
+    row_key: u64,
+    /// This frame's time, in milliseconds.
+    now_ms: f64,
+    env: crate::style::StyleEnv,
+    reduce_motion: bool,
 }
 
+/// `color` with its alpha multiplied by `opacity`.
+fn with_opacity(color: u32, opacity: f32) -> u32 {
+    if opacity >= 1.0 {
+        return color;
+    }
+    let alpha = ((color & 0xFF) as f32 * opacity.clamp(0.0, 1.0)).round() as u32;
+    (color & 0xFFFF_FF00) | alpha
+}
+
+/// How a box is drawn on this frame: where its corners go, how opaque it is, and what
+/// is behind what it holds.
+#[derive(Clone, Copy)]
+struct BoxPaint {
+    xf: glam::Affine2,
+    opacity: f32,
+    /// The colour of the first background found at or above this box, if any.
+    backdrop: Option<u32>,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_box_row(
     laid: &crate::boxes::RowLayout,
     fr: &mut crate::text::FontRenderer,
     mut rr: Option<&mut crate::rectangle::RectangleRenderer>,
     mut ir: Option<&mut crate::image::ImageRenderer>,
     p: &crate::app_state::ColorPalette,
+    motion: &mut crate::motion::Motion,
     BoxRowPlace {
         origin,
         clip,
         row_background,
         ascender,
         selected_target,
+        row_key,
+        now_ms,
+        env,
+        reduce_motion,
     }: BoxRowPlace,
 ) {
     use crate::boxes::PlacedContent;
-    for placed in &laid.boxes {
+    let still = BoxPaint {
+        xf: glam::Affine2::IDENTITY,
+        opacity: 1.0,
+        backdrop: None,
+    };
+    // Each box's paint, by index, for the boxes inside it.
+    let mut painted: Vec<BoxPaint> = Vec::with_capacity(laid.boxes.len());
+    for (index, placed) in laid.boxes.iter().enumerate() {
         let (x, y) = (origin.0 + placed.x, origin.1 + placed.y);
+        let parent = placed.parent.and_then(|i| painted.get(i as usize)).copied();
+        let base_border = placed.style.border_color.or(placed.style.color).unwrap_or(p.text);
+        let paint = if placed.style.motion.is_active() {
+            let cx = crate::boxes::length_context(&placed.style, &env, placed.w);
+            let base = crate::motion::Paint {
+                opacity: placed.style.motion.opacity,
+                transform: crate::motion::resolve(&placed.style.motion.transform, placed.w, placed.h, &cx),
+                color: placed.style.color.unwrap_or(p.text),
+                background: placed.style.background.unwrap_or(0),
+                border_color: base_border,
+            };
+            let key = crate::motion::ElementKey {
+                row: row_key,
+                part: u16::try_from(index).unwrap_or(u16::MAX),
+            };
+            motion.sample(key, &placed.style.motion, base, (placed.w, placed.h), &cx, now_ms, reduce_motion)
+        } else {
+            crate::motion::Paint {
+                opacity: 1.0,
+                transform: Vec::new(),
+                color: placed.style.color.unwrap_or(p.text),
+                background: placed.style.background.unwrap_or(0),
+                border_color: base_border,
+            }
+        };
+        let up = parent.unwrap_or(still);
+        let own = paint.affine(x + placed.w / 2.0, y + placed.h / 2.0);
+        let here = BoxPaint {
+            xf: up.xf * own,
+            opacity: up.opacity * paint.opacity,
+            backdrop: if paint.background & 0xFF != 0 {
+                Some(paint.background)
+            } else {
+                up.backdrop
+            },
+        };
+        painted.push(here);
         if y > clip.1 || y + placed.h < clip.0 {
             continue;
         }
-        let behind = placed.backdrop.unwrap_or(row_background);
+        let BoxPaint { xf, opacity, .. } = here;
+        let moved = xf != glam::Affine2::IDENTITY || opacity < 1.0;
+        let behind = here.backdrop.unwrap_or(row_background);
+        let inner_behind = up.backdrop.unwrap_or(row_background);
         if let Some(rr) = rr.as_deref_mut() {
             if placed.border > 0.0 {
-                let color = placed
-                    .style
-                    .border_color
-                    .or(placed.style.color)
-                    .unwrap_or(p.text);
-                rr.prepare_rectangle(x, y, placed.w, placed.h, color, placed.radius);
-                rr.prepare_rectangle(
-                    x + placed.border,
-                    y + placed.border,
-                    (placed.w - 2.0 * placed.border).max(0.0),
-                    (placed.h - 2.0 * placed.border).max(0.0),
-                    behind,
-                    (placed.radius - placed.border).max(0.0),
-                );
-            } else if let Some(color) = placed.style.background {
-                rr.prepare_rectangle(x, y, placed.w, placed.h, color, placed.radius);
+                let color = with_opacity(paint.border_color, opacity);
+                if moved {
+                    // Four edges and the inside, so a faded border does not show
+                    // through what it is filled with.
+                    let (w, h, b) = (placed.w, placed.h, placed.border);
+                    for (ex, ey, ew, eh) in [(x, y, w, b), (x, y + h - b, w, b), (x, y + b, b, h - 2.0 * b), (x + w - b, y + b, b, h - 2.0 * b)] {
+                        rr.prepare_rectangle_xf(ex, ey, ew, eh, color, 0.0, xf);
+                    }
+                    if paint.background & 0xFF != 0 {
+                        rr.prepare_rectangle_xf(x + b, y + b, (w - 2.0 * b).max(0.0), (h - 2.0 * b).max(0.0), with_opacity(paint.background, opacity), 0.0, xf);
+                    }
+                } else {
+                    rr.prepare_rectangle(x, y, placed.w, placed.h, color, placed.radius);
+                    rr.prepare_rectangle(
+                        x + placed.border,
+                        y + placed.border,
+                        (placed.w - 2.0 * placed.border).max(0.0),
+                        (placed.h - 2.0 * placed.border).max(0.0),
+                        if paint.background & 0xFF != 0 { paint.background } else { inner_behind },
+                        (placed.radius - placed.border).max(0.0),
+                    );
+                }
+            } else if paint.background & 0xFF != 0 {
+                rr.prepare_rectangle_xf(x, y, placed.w, placed.h, with_opacity(paint.background, opacity), placed.radius, xf);
             }
         }
         match &placed.content {
@@ -4390,7 +4512,8 @@ fn draw_box_row(
                 scale: box_scale,
                 line_height,
             } => {
-                let color = crate::style::readable_color(placed.style.color, behind, p.text);
+                let color = crate::style::readable_color(Some(paint.color), behind, p.text);
+                let text_opacity = crate::motion::readable_opacity(color, behind, opacity);
                 let top = y + placed.inset[0];
                 let bold = placed.style.bold;
                 for (n, (line, first)) in lines.iter().enumerate() {
@@ -4406,18 +4529,20 @@ fn draw_box_row(
                         let piece: String = chars[from - first..to - first].iter().collect();
                         let piece_color = run.map_or(color, |run| {
                             crate::style::readable_color(
-                                run.color.or(placed.style.color),
+                                run.color.or(Some(paint.color)),
                                 behind,
                                 p.text,
                             )
                         });
                         fr.set_bold(run.map_or(bold, |run| run.bold));
-                        fr.prepare_text_for_rendering(
+                        fr.prepare_text_xf(
                             &piece,
                             at,
                             baseline,
                             *box_scale,
                             piece_color,
+                            text_opacity,
+                            xf,
                         );
                         at += fr.measure_text_width(&piece, *box_scale);
                     }
@@ -4443,12 +4568,13 @@ fn draw_box_row(
                     (true, Some(poster)) => poster.to_owned(),
                     (true, None) => format!("{}{path}", crate::video::THUMBNAIL_PREFIX),
                 };
-                let shown = ir
-                    .as_deref_mut()
-                    .is_some_and(|ir| ir.prepare_picture(&source, inner, *fit, clip.0, clip.1));
+                let tint = [1.0, 1.0, 1.0, opacity];
+                let shown = ir.as_deref_mut().is_some_and(|ir| {
+                    ir.prepare_picture_xf(&source, inner, *fit, clip.0, clip.1, tint, xf)
+                });
                 if !shown && let Some(rr) = rr.as_deref_mut() {
                     // Still on its way: a patch of the right size.
-                    rr.prepare_rectangle(inner[0], inner[1], inner[2], inner[3], p.header_sep, 4.0);
+                    rr.prepare_rectangle_xf(inner[0], inner[1], inner[2], inner[3], with_opacity(p.header_sep, opacity), 4.0, xf);
                 }
                 if *is_video {
                     // The icon over the middle of it.
@@ -4456,12 +4582,14 @@ fn draw_box_row(
                     let icon_scale = size / fr.get_width_em(1.0).max(1.0);
                     let icon = crate::fonts::ICON_PLAY.to_string();
                     let at = inner[0] + (inner[2] - fr.measure_text_width(&icon, icon_scale)) / 2.0;
-                    fr.prepare_text_for_rendering(
+                    fr.prepare_text_xf(
                         &icon,
                         at,
                         inner[1] + inner[3] / 2.0 + size / 3.0,
                         icon_scale,
                         p.text,
+                        opacity,
+                        xf,
                     );
                 }
             }
@@ -4472,8 +4600,12 @@ fn draw_box_row(
     {
         // The target in element mode is on, framed inside its edge, in the room the
         // layout keeps clear there: never over a picture, a neighbour or the row's ring.
+        // It moves with its box, so the mark is always on what it marks.
         let t = target.outline;
         let color = crate::style::visible_focus(target.outline_color, row_background, p.text);
+        let xf = painted
+            .get(target.box_index as usize)
+            .map_or(glam::Affine2::IDENTITY, |b| b.xf);
         let (x, y) = (origin.0 + target.x, origin.1 + target.y);
         let (w, h) = (target.w, target.h);
         for (fx, fy, fw, fh) in [
@@ -4482,7 +4614,7 @@ fn draw_box_row(
             (x, y, t, h),
             (x + w - t, y, t, h),
         ] {
-            rr.prepare_rectangle(fx, fy, fw, fh, color, 0.0);
+            rr.prepare_rectangle_xf(fx, fy, fw, fh, color, 0.0, xf);
         }
     }
 }
@@ -4584,6 +4716,57 @@ fn focus_outline(
 
 /// What a styled row has behind it, `None` for nothing. The cursor's row always has
 /// something, and something that shows: see [`crate::style::visible_focus`].
+/// A plain row's colours on this frame. An `li` may animate its colour, background and
+/// border colour; its transform and opacity are for rows of boxes.
+struct LiColors {
+    background: Option<u32>,
+    color: Option<u32>,
+    border: u32,
+}
+
+fn li_colors(
+    style: &crate::layout::RowStyle,
+    row_key: u64,
+    motion: &mut crate::motion::Motion,
+    now_ms: f64,
+    reduce_motion: bool,
+    p: &crate::app_state::ColorPalette,
+) -> LiColors {
+    let li = &style.li;
+    let border = li.border_color.or(li.color).unwrap_or(p.text);
+    if !li.motion.is_active() {
+        return LiColors {
+            background: li.background,
+            color: li.color,
+            border,
+        };
+    }
+    let base = crate::motion::Paint {
+        opacity: 1.0,
+        transform: Vec::new(),
+        color: li.color.unwrap_or(p.text),
+        background: li.background.unwrap_or(0),
+        border_color: border,
+    };
+    let key = crate::motion::ElementKey {
+        row: row_key,
+        part: u16::MAX,
+    };
+    let still_cx = crate::style::LengthContext {
+        em: 0.0,
+        ch: 0.0,
+        percent_of: 0.0,
+        px_scale: 1.0,
+    };
+    let shown = motion.sample(key, &li.motion, base, (0.0, 0.0), &still_cx, now_ms, reduce_motion);
+    LiColors {
+        background: (shown.background & 0xFF != 0).then_some(shown.background),
+        // A colour the stylesheet never set stays the palette's until it moves.
+        color: (li.color.is_some() || shown.color != p.text).then_some(shown.color),
+        border: shown.border_color,
+    }
+}
+
 fn row_background(
     style: &crate::layout::RowStyle,
     selected: bool,
@@ -5309,6 +5492,7 @@ mod prefix_display_tests {
             base_ch: 8.0,
             px_scale: 1.0,
             scheme: crate::style::Scheme::Dark,
+            ..Default::default()
         };
         let items = super::collect_list_items(&r, &env);
         assert!(items[0].style.boxed);
@@ -5388,6 +5572,7 @@ mod prefix_display_tests {
             base_ch: 8.0,
             px_scale: 1.0,
             scheme: crate::style::Scheme::Dark,
+            ..Default::default()
         };
         let items = super::collect_list_items(&r, &env);
         assert_eq!(items[0].label, "-ci a");

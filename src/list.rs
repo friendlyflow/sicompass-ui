@@ -345,6 +345,7 @@ fn prepare_list_style(r: &mut AppRenderer) {
         let root = IdArray::new();
         r.sheets
             .enter_list(&root, false, Vec::new(), |id| text_at(ffon, id));
+        r.motion.enter_list(crate::motion::row_hash(&root, ""));
         return;
     }
     let scope = markup_scope(r);
@@ -390,6 +391,8 @@ fn prepare_list_style(r: &mut AppRenderer) {
     let ffon = &r.ffon;
     r.sheets
         .enter_list(&parent, here, ul_classes, |id| text_at(ffon, id));
+    r.motion
+        .enter_list(crate::motion::row_hash(&parent, &parent_text));
 }
 
 /// Rebuild `total_list` from the FFON tree at `current_id`, and restore

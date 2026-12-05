@@ -1372,6 +1372,7 @@ pub fn build_app_with(cfg: &crate::app_state::AppConfig) -> Result<AppState, SiE
         font_renderer: None,
         rect_renderer: None,
         image_renderer: None,
+        layers: Vec::new(),
         video: None,
         accesskit_adapter: None,
         maximized_ready: false,
@@ -1548,6 +1549,117 @@ macro_rules! vk_or_stop {
     };
 }
 
+// ---------------------------------------------------------------------------
+// Layers
+// ---------------------------------------------------------------------------
+
+/// How much each renderer has queued: vertices for rectangles and glyphs, draws for
+/// pictures.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DrawCounts {
+    pub rects: usize,
+    pub glyphs: usize,
+    pub color_glyphs: usize,
+    pub images: usize,
+}
+
+/// Where a layer begins in each renderer's queue, and the screen rectangle it is cut
+/// to (x, y, width, height in physical pixels), if any.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayerMark {
+    pub at: DrawCounts,
+    pub clip: Option<[f32; 4]>,
+}
+
+/// One layer to draw: what of each queue belongs to it, and its clip.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayerSpan {
+    pub rects: std::ops::Range<usize>,
+    pub glyphs: std::ops::Range<usize>,
+    pub color_glyphs: std::ops::Range<usize>,
+    pub images: std::ops::Range<usize>,
+    pub clip: Option<[f32; 4]>,
+}
+
+/// Start a new layer: what is queued from here on is drawn after everything queued
+/// before, rectangles, text and pictures alike, and cut to `clip` (x, y, width,
+/// height in physical pixels). Without layers a frame draws all its rectangles,
+/// then all its text, then all its pictures, so a picture always covers text. Start
+/// another layer with `None` to stop clipping.
+pub fn begin_layer(app: &mut AppState, clip: Option<[f32; 4]>) {
+    let (glyphs, color_glyphs) = app
+        .font_renderer
+        .as_ref()
+        .map_or((0, 0), |fr| fr.vertex_counts());
+    let at = DrawCounts {
+        rects: app.rect_renderer.as_ref().map_or(0, |rr| rr.vertex_count()),
+        glyphs,
+        color_glyphs,
+        images: app.image_renderer.as_ref().map_or(0, |ir| ir.draw_count()),
+    };
+    app.layers.push(LayerMark { at, clip });
+}
+
+/// The layers of a frame whose queues hold `totals`, split at `marks`. Before the
+/// first mark is one layer with no clip, so a frame with no marks is one layer, as
+/// frames always were. A mark past what was uploaded (a queue that overflowed) is
+/// held to it, and empty layers are left out.
+pub fn layer_spans(marks: &[LayerMark], totals: DrawCounts) -> Vec<LayerSpan> {
+    let mut spans = Vec::with_capacity(marks.len() + 1);
+    let mut from = DrawCounts::default();
+    let mut clip = None;
+    let held = |at: usize, from: usize, total: usize| at.min(total).max(from);
+    for next in marks.iter().map(|m| (Some(m.at), m.clip)).chain([(None, None)]) {
+        let to = match next.0 {
+            Some(at) => DrawCounts {
+                rects: held(at.rects, from.rects, totals.rects),
+                glyphs: held(at.glyphs, from.glyphs, totals.glyphs),
+                color_glyphs: held(at.color_glyphs, from.color_glyphs, totals.color_glyphs),
+                images: held(at.images, from.images, totals.images),
+            },
+            None => DrawCounts {
+                rects: totals.rects.max(from.rects),
+                glyphs: totals.glyphs.max(from.glyphs),
+                color_glyphs: totals.color_glyphs.max(from.color_glyphs),
+                images: totals.images.max(from.images),
+            },
+        };
+        let span = LayerSpan {
+            rects: from.rects..to.rects,
+            glyphs: from.glyphs..to.glyphs,
+            color_glyphs: from.color_glyphs..to.color_glyphs,
+            images: from.images..to.images,
+            clip,
+        };
+        if !(span.rects.is_empty()
+            && span.glyphs.is_empty()
+            && span.color_glyphs.is_empty()
+            && span.images.is_empty())
+        {
+            spans.push(span);
+        }
+        from = to;
+        clip = next.1;
+    }
+    spans
+}
+
+/// A clip in physical pixels as a scissor inside `extent`. One that misses the
+/// screen is an empty scissor, which draws nothing.
+fn clip_rect([x, y, w, h]: [f32; 4], extent: vk::Extent2D) -> vk::Rect2D {
+    let x0 = x.floor().clamp(0.0, extent.width as f32) as i32;
+    let y0 = y.floor().clamp(0.0, extent.height as f32) as i32;
+    let x1 = (x + w).ceil().clamp(0.0, extent.width as f32) as i32;
+    let y1 = (y + h).ceil().clamp(0.0, extent.height as f32) as i32;
+    vk::Rect2D {
+        offset: vk::Offset2D { x: x0, y: y0 },
+        extent: vk::Extent2D {
+            width: (x1 - x0).max(0) as u32,
+            height: (y1 - y0).max(0) as u32,
+        },
+    }
+}
+
 /// Route a failed acquire or present through `classify`.
 fn present_failed(app: &mut AppState, what: &str, e: vk::Result) {
     match classify(e) {
@@ -1562,6 +1674,8 @@ fn present_failed(app: &mut AppState, what: &str, e: vk::Result) {
 
 pub fn draw_frame(app: &mut AppState) {
     let frame = app.current_frame;
+    // Taken whatever happens below, so a frame that is not drawn leaves no marks behind.
+    let marks = std::mem::take(&mut app.layers);
 
     unsafe {
         // Wait for previous frame's fence
@@ -1657,17 +1771,34 @@ pub fn draw_frame(app: &mut AppState) {
         app.device.cmd_set_scissor(cb, 0, &[scissor]);
 
         if !app.renderer.privacy_blank {
-            // Draw rectangles (background, selection highlight, separator)
-            if let Some(rr) = &app.rect_renderer {
-                rr.draw_rectangles(&app.device, cb, app.swapchain_extent);
-            }
-            // Draw text (list items, header)
-            if let Some(fr) = &app.font_renderer {
-                fr.draw_text(&app.device, cb, frame, app.swapchain_extent);
-            }
-            // Draw images (<image> tags)
-            if let Some(ir) = &app.image_renderer {
-                ir.draw_images(&app.device, cb, app.swapchain_extent);
+            let totals = DrawCounts {
+                rects: app.rect_renderer.as_ref().map_or(0, |rr| rr.upload(&app.device)),
+                glyphs: 0,
+                color_glyphs: 0,
+                images: app.image_renderer.as_ref().map_or(0, |ir| ir.upload(&app.device)),
+            };
+            let (glyphs, color_glyphs) =
+                app.font_renderer.as_ref().map_or((0, 0), |fr| fr.upload(&app.device));
+            let totals = DrawCounts {
+                glyphs,
+                color_glyphs,
+                ..totals
+            };
+            let extent = app.swapchain_extent;
+            for span in layer_spans(&marks, totals) {
+                let clip = span.clip.map_or(scissor, |c| clip_rect(c, extent));
+                app.device.cmd_set_scissor(cb, 0, &[clip]);
+                // Rectangles (backgrounds, the highlight, separators), then text, then
+                // pictures, within each layer.
+                if let Some(rr) = &app.rect_renderer {
+                    rr.draw_range(&app.device, cb, extent, span.rects);
+                }
+                if let Some(fr) = &app.font_renderer {
+                    fr.draw_range(&app.device, cb, frame, extent, span.glyphs, span.color_glyphs);
+                }
+                if let Some(ir) = &app.image_renderer {
+                    ir.draw_range(&app.device, cb, extent, span.images);
+                }
             }
         }
 
@@ -1798,6 +1929,70 @@ unsafe extern "system" fn vulkan_debug_callback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn counts(rects: usize, glyphs: usize, color_glyphs: usize, images: usize) -> DrawCounts {
+        DrawCounts {
+            rects,
+            glyphs,
+            color_glyphs,
+            images,
+        }
+    }
+
+    #[test]
+    fn a_frame_without_layers_is_one_unclipped_layer() {
+        let spans = layer_spans(&[], counts(12, 60, 6, 2));
+        assert_eq!(
+            spans,
+            vec![LayerSpan {
+                rects: 0..12,
+                glyphs: 0..60,
+                color_glyphs: 0..6,
+                images: 0..2,
+                clip: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn layers_split_every_queue_and_carry_their_clip() {
+        let clip = Some([10.0, 20.0, 100.0, 50.0]);
+        let marks = [
+            LayerMark { at: counts(6, 12, 0, 1), clip },
+            LayerMark { at: counts(12, 18, 0, 1), clip: None },
+        ];
+        let spans = layer_spans(&marks, counts(18, 30, 0, 3));
+        assert_eq!(spans.len(), 3);
+        assert_eq!((spans[0].rects.clone(), spans[0].clip), (0..6, None));
+        assert_eq!(spans[1].rects, 6..12);
+        assert_eq!(spans[1].glyphs, 12..18);
+        assert_eq!(spans[1].images, 1..1);
+        assert_eq!(spans[1].clip, clip);
+        assert_eq!((spans[2].rects.clone(), spans[2].images.clone(), spans[2].clip), (12..18, 1..3, None));
+    }
+
+    #[test]
+    fn empty_layers_are_left_out_and_marks_past_the_upload_are_held() {
+        let marks = [
+            LayerMark { at: counts(0, 0, 0, 0), clip: Some([0.0; 4]) },
+            // Text overflowed: only 24 glyph vertices were uploaded.
+            LayerMark { at: counts(6, 48, 0, 0), clip: None },
+        ];
+        let spans = layer_spans(&marks, counts(12, 24, 0, 0));
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0].glyphs, 0..24);
+        assert_eq!(spans[1].glyphs, 24..24);
+        assert_eq!(spans[1].rects, 6..12);
+    }
+
+    #[test]
+    fn a_clip_is_held_to_the_screen() {
+        let extent = vk::Extent2D { width: 800, height: 600 };
+        let r = clip_rect([-10.0, 590.5, 100.0, 40.0], extent);
+        assert_eq!((r.offset.x, r.offset.y, r.extent.width, r.extent.height), (0, 590, 90, 10));
+        let off = clip_rect([900.0, 10.0, 50.0, 50.0], extent);
+        assert_eq!(off.extent.width, 0);
+    }
 
     /// The header names the embedder's program and version, never this
     /// crate's. Reporting the renderer's version as the app's is exactly what
