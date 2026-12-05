@@ -67,16 +67,22 @@ impl Provider for Desk {
         &self.path
     }
     fn on_button_press(&mut self, function_name: &str) {
-        self.log.lock().unwrap().push(format!("button {function_name}"));
-    }
-    fn on_checkbox_change(&mut self, label: &str, checked: bool) {
         self.log
             .lock()
             .unwrap()
-            .push(format!("checkbox {} {checked}", sicompass_sdk::tags::strip_display(label)));
+            .push(format!("button {function_name}"));
+    }
+    fn on_checkbox_change(&mut self, label: &str, checked: bool) {
+        self.log.lock().unwrap().push(format!(
+            "checkbox {} {checked}",
+            sicompass_sdk::tags::strip_display(label)
+        ));
     }
     fn commit_edit(&mut self, old: &str, new: &str) -> bool {
-        self.log.lock().unwrap().push(format!("commit {old} -> {new}"));
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("commit {old} -> {new}"));
         true
     }
     fn dashboard_kind(&self) -> sicompass_sdk::DashboardKind {
@@ -125,17 +131,26 @@ fn frame(r: &mut AppRenderer) {
         map.push(Rect::new(0.0, ROW_H, 500.0, ROW_H), Hit::Parent);
     }
     for n in 0..r.active_list_len() {
-        map.push(Rect::new(0.0, LIST_TOP + n as f32 * ROW_H, 500.0, ROW_H), Hit::Row(n));
+        map.push(
+            Rect::new(0.0, LIST_TOP + n as f32 * ROW_H, 500.0, ROW_H),
+            Hit::Row(n),
+        );
     }
     if r.current_id.depth() == 2 {
         let top = LIST_TOP + TWO_BUTTONS as f32 * ROW_H;
         map.push(
             Rect::new(100.0, top, 50.0, ROW_H),
-            Hit::Target { row: TWO_BUTTONS, target: 0 },
+            Hit::Target {
+                row: TWO_BUTTONS,
+                target: 0,
+            },
         );
         map.push(
             Rect::new(200.0, top, 50.0, ROW_H),
-            Hit::Target { row: TWO_BUTTONS, target: 1 },
+            Hit::Target {
+                row: TWO_BUTTONS,
+                target: 1,
+            },
         );
     }
     r.hit_map = map;
@@ -188,7 +203,11 @@ fn right_drag(r: &mut AppRenderer, from: (f32, f32), to: (f32, f32)) {
 /// Click the input row, then lay the field out as the next frame does.
 fn start_editing(r: &mut AppRenderer, row: usize, x: f32) {
     click(r, x, row_y(row));
-    assert_eq!(r.coordinate, Coordinate::Insert, "a click on a field edits it");
+    assert_eq!(
+        r.coordinate,
+        Coordinate::Insert,
+        "a click on a field edits it"
+    );
     frame(r);
     field_on_row(r, row);
     pointer::after_frame(r);
@@ -203,7 +222,10 @@ fn a_target_wins_over_its_row_and_the_field_over_both() {
     assert_eq!(r.hit_map.hit(10.0, y), Some(Hit::Row(TWO_BUTTONS)));
     assert_eq!(
         r.hit_map.hit(210.0, y),
-        Some(Hit::Target { row: TWO_BUTTONS, target: 1 })
+        Some(Hit::Target {
+            row: TWO_BUTTONS,
+            target: 1
+        })
     );
     r.input_buffer = "abc".to_owned();
     field_on_row(&mut r, TWO_BUTTONS);
@@ -284,7 +306,11 @@ fn a_click_on_one_of_several_targets_uses_that_one() {
     click(&mut r, 210.0, row_y(TWO_BUTTONS));
     assert_eq!(logged(&log), vec!["button second"]);
     assert_eq!(r.list_index, TWO_BUTTONS);
-    assert_eq!(r.coordinate, Coordinate::General, "back where the click was");
+    assert_eq!(
+        r.coordinate,
+        Coordinate::General,
+        "back where the click was"
+    );
 }
 
 #[test]
@@ -292,7 +318,11 @@ fn a_click_beside_several_targets_only_selects_the_row() {
     let (mut r, log) = renderer_at(PLAIN);
     click(&mut r, 10.0, row_y(TWO_BUTTONS));
     assert_eq!(r.list_index, TWO_BUTTONS);
-    assert!(logged(&log).is_empty(), "no target used: {:?}", logged(&log));
+    assert!(
+        logged(&log).is_empty(),
+        "no target used: {:?}",
+        logged(&log)
+    );
 }
 
 #[test]
@@ -360,7 +390,11 @@ fn a_click_on_nothing_cancels_the_edit() {
     r.input_buffer = "thrown away".to_owned();
     click(&mut r, 10.0, 1000.0);
     assert_eq!(r.coordinate, Coordinate::General);
-    assert!(logged(&log).is_empty(), "nothing committed: {:?}", logged(&log));
+    assert!(
+        logged(&log).is_empty(),
+        "nothing committed: {:?}",
+        logged(&log)
+    );
 }
 
 #[test]
@@ -371,7 +405,11 @@ fn a_right_click_cancels_the_edit() {
     let y = row_y(INPUT);
     right_drag(&mut r, (120.0, y), (121.0, y));
     assert_eq!(r.coordinate, Coordinate::General);
-    assert!(logged(&log).is_empty(), "nothing committed: {:?}", logged(&log));
+    assert!(
+        logged(&log).is_empty(),
+        "nothing committed: {:?}",
+        logged(&log)
+    );
 }
 
 #[test]
@@ -605,7 +643,11 @@ fn the_back_gesture_leaves_the_terminal_and_its_right_button_is_the_apps() {
     right_drag(&mut r, (400.0, 100.0), (300.0, 100.0));
     crate::provider::forward_dashboard_mouse(&mut r);
     assert_ne!(r.coordinate, Coordinate::Dashboard);
-    assert_eq!(logged(&log), vec!["leave dashboard"], "no right button sent");
+    assert_eq!(
+        logged(&log),
+        vec!["leave dashboard"],
+        "no right button sent"
+    );
 }
 
 // ---- A screen reader's or voice control's "activate" ---------------------------
@@ -653,8 +695,16 @@ fn the_focus_rect_follows_the_caret_while_typing() {
 #[test]
 fn the_focus_rect_is_the_target_in_element_mode() {
     let (mut r, _) = renderer_at(TWO_BUTTONS);
-    crate::shortcuts::dispatch_key(&mut r, Some(sdl3::keyboard::Keycode::Right), sdl3::keyboard::Mod::NOMOD);
-    crate::shortcuts::dispatch_key(&mut r, Some(sdl3::keyboard::Keycode::Right), sdl3::keyboard::Mod::NOMOD);
+    crate::shortcuts::dispatch_key(
+        &mut r,
+        Some(sdl3::keyboard::Keycode::Right),
+        sdl3::keyboard::Mod::NOMOD,
+    );
+    crate::shortcuts::dispatch_key(
+        &mut r,
+        Some(sdl3::keyboard::Keycode::Right),
+        sdl3::keyboard::Mod::NOMOD,
+    );
     assert_eq!(r.coordinate, Coordinate::InElement);
     assert_eq!(r.nav_index, 1);
     let rect = pointer::focus_rect(&r).expect("the target is drawn");

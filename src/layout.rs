@@ -626,10 +626,7 @@ pub(crate) fn target_on_next_line(
 /// grid, and of a wrapped line of links. `None` when `from` has no position.
 pub(crate) fn line_end_target(positions: &[TargetPos], from: usize, last: bool) -> Option<usize> {
     let here = positions.get(from)?;
-    let on_line = positions
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| p.y == here.y);
+    let on_line = positions.iter().enumerate().filter(|(_, p)| p.y == here.y);
     if last {
         on_line.max_by(|(i, a), (j, b)| a.x.total_cmp(&b.x).then(i.cmp(j)))
     } else {

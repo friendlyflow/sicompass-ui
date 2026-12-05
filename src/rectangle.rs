@@ -245,7 +245,15 @@ impl RectangleRenderer {
         color: u32,
         corner_radius: f32,
     ) {
-        self.prepare_rectangle_xf(x, y, width, height, color, corner_radius, glam::Affine2::IDENTITY);
+        self.prepare_rectangle_xf(
+            x,
+            y,
+            width,
+            height,
+            color,
+            corner_radius,
+            glam::Affine2::IDENTITY,
+        );
     }
 
     /// Append a filled rectangle moved, scaled or turned by `xf`, which maps screen
@@ -263,8 +271,13 @@ impl RectangleRenderer {
         xf: glam::Affine2,
     ) {
         let max_r = (width.min(height) * 0.5).min(corner_radius);
-        let corners = [[x, y], [x + width, y], [x + width, y + height], [x, y + height]]
-            .map(|p| xf.transform_point2(glam::Vec2::from(p)).to_array());
+        let corners = [
+            [x, y],
+            [x + width, y],
+            [x + width, y + height],
+            [x, y + height],
+        ]
+        .map(|p| xf.transform_point2(glam::Vec2::from(p)).to_array());
         let locals = [[0.0, 0.0], [width, 0.0], [width, height], [0.0, height]];
         self.push_quad(corners, locals, rgba(color), [max_r, 0.0], [width, height]);
     }

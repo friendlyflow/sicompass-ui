@@ -1691,7 +1691,12 @@ impl FontRenderer {
                 let [u0, v0] = gi.uv_min;
                 let [u1, v1] = gi.uv_max;
                 // Bottom left, top left, top right, bottom right.
-                let mut corners = [[xpos, ypos + h], [xpos, ypos], [xpos + w, ypos], [xpos + w, ypos + h]];
+                let mut corners = [
+                    [xpos, ypos + h],
+                    [xpos, ypos],
+                    [xpos + w, ypos],
+                    [xpos + w, ypos + h],
+                ];
                 if !identity {
                     corners = corners.map(|p| xf.transform_point2(glam::Vec2::from(p)).to_array());
                 }
@@ -1753,9 +1758,9 @@ impl FontRenderer {
                 return;
             }
             if let Some(capacity) = plain
-                && let Err(e) =
-                    self.vertex_buffer
-                        .grow(device, instance, physical_device, capacity)
+                && let Err(e) = self
+                    .vertex_buffer
+                    .grow(device, instance, physical_device, capacity)
             {
                 tracing::warn!("text vertex buffer not grown to {capacity} vertices: {e}");
             }
@@ -1779,10 +1784,9 @@ impl FontRenderer {
     pub unsafe fn upload(&self, device: &ash::Device) -> (usize, usize) {
         unsafe {
             let plain = self.vertex_buffer.upload(device, &self.vertices) as usize;
-            let color = self
-                .color
-                .as_ref()
-                .map_or(0, |ca| ca.vertex_buffer.upload(device, &self.color_vertices) as usize);
+            let color = self.color.as_ref().map_or(0, |ca| {
+                ca.vertex_buffer.upload(device, &self.color_vertices) as usize
+            });
             (plain, color)
         }
     }

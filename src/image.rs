@@ -664,7 +664,15 @@ impl ImageRenderer {
         clip_top: f32,
         clip_bottom: f32,
     ) -> bool {
-        self.prepare_picture_xf(path, bx, fit, clip_top, clip_bottom, NO_TINT, glam::Affine2::IDENTITY)
+        self.prepare_picture_xf(
+            path,
+            bx,
+            fit,
+            clip_top,
+            clip_bottom,
+            NO_TINT,
+            glam::Affine2::IDENTITY,
+        )
     }
 
     /// [`Self::prepare_picture`], tinted by `tint` (RGBA, the alpha is the opacity) and
@@ -726,7 +734,11 @@ impl ImageRenderer {
             ([x0, y1], [u0, v1]),
         ] {
             let pos = xf.transform_point2(glam::Vec2::from(pos)).to_array();
-            self.vertices.push(ImageVertex { pos, tex_coord, tint });
+            self.vertices.push(ImageVertex {
+                pos,
+                tex_coord,
+                tint,
+            });
         }
         self.draws.push(ImageDraw {
             slot,

@@ -3670,13 +3670,20 @@ mod tests {
         assert!(all > 1, "meta lists the keys: {all}");
 
         crate::handlers::handle_input(&mut r, "m");
-        assert!(r.input_buffer.is_empty(), "the m that opened meta is not typed");
+        assert!(
+            r.input_buffer.is_empty(),
+            "the m that opened meta is not typed"
+        );
 
         dispatch_key(&mut r, Some(Keycode::F), ctrl());
         assert_eq!(r.coordinate, Coordinate::Meta, "no Ctrl+F in meta");
 
         crate::handlers::handle_input(&mut r, "f");
-        assert_eq!(r.coordinate, Coordinate::Meta, "f is typed, it opens no search");
+        assert_eq!(
+            r.coordinate,
+            Coordinate::Meta,
+            "f is typed, it opens no search"
+        );
         assert_eq!(r.input_buffer, "f");
         crate::handlers::handle_input(&mut r, "s");
         crate::handlers::handle_input(&mut r, "e");
@@ -3684,7 +3691,11 @@ mod tests {
         let shown = r.active_list_len();
         assert!((1..all).contains(&shown), "filtered: {shown} of {all}");
         assert!(
-            r.current_list_item().unwrap().label.to_lowercase().contains("sea"),
+            r.current_list_item()
+                .unwrap()
+                .label
+                .to_lowercase()
+                .contains("sea"),
             "the best match is first: {}",
             r.current_list_item().unwrap().label
         );

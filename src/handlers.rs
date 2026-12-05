@@ -14431,7 +14431,11 @@ mod tests {
 
     #[test]
     fn home_and_end_in_the_apps_own_lists_go_to_the_first_and_last_row() {
-        for mode in [Coordinate::Meta, Coordinate::TimelineView, Coordinate::TabSwitcher] {
+        for mode in [
+            Coordinate::Meta,
+            Coordinate::TimelineView,
+            Coordinate::TabSwitcher,
+        ] {
             let mut r = make_renderer();
             r.coordinate = mode;
             let len = r.active_list_len();

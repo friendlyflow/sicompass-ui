@@ -1723,7 +1723,12 @@ pub fn forward_dashboard_mouse(r: &mut AppRenderer) {
     // where the pointer was. The canvas places it in its own units.
     if let Some(run) = r.canvas.as_mut() {
         for (kind, button, col, row) in events {
-            run.mouse(kind_of(kind), button_of(button), col as f32 + 0.5, row as f32 + 0.5);
+            run.mouse(
+                kind_of(kind),
+                button_of(button),
+                col as f32 + 0.5,
+                row as f32 + 0.5,
+            );
         }
         return;
     }
@@ -2348,4 +2353,3 @@ mod tests {
         assert_eq!(*last_cmd.lock().unwrap(), None);
     }
 }
-

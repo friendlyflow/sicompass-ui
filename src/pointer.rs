@@ -363,7 +363,11 @@ pub fn modifiers_held() -> (bool, bool, bool) {
     let mods = unsafe { sdl3::sys::keyboard::SDL_GetModState() }.0;
     let held = |m: sdl3::sys::keycode::SDL_Keymod| mods & m.0 != 0;
     use sdl3::sys::keycode::{SDL_KMOD_ALT, SDL_KMOD_CTRL, SDL_KMOD_SHIFT};
-    (held(SDL_KMOD_CTRL), held(SDL_KMOD_SHIFT), held(SDL_KMOD_ALT))
+    (
+        held(SDL_KMOD_CTRL),
+        held(SDL_KMOD_SHIFT),
+        held(SDL_KMOD_ALT),
+    )
 }
 
 /// Move the selection to row `n` of the active list, the way Up and Down move it.
@@ -605,7 +609,12 @@ pub fn button_down(
     {
         to_dashboard(r, DashboardMouseKind::Press, Some(b), x, y);
         if b == Button::Left {
-            r.pointer.left = Some(Press { x, y, hit, anchor: None });
+            r.pointer.left = Some(Press {
+                x,
+                y,
+                hit,
+                anchor: None,
+            });
         }
         return false;
     }
@@ -630,7 +639,12 @@ pub fn button_down(
             false
         }
         Button::Right => {
-            r.pointer.right = Some(Press { x, y, hit, anchor: None });
+            r.pointer.right = Some(Press {
+                x,
+                y,
+                hit,
+                anchor: None,
+            });
             false
         }
         Button::Back => go_back(r),
@@ -643,7 +657,9 @@ pub fn button_up(r: &mut AppRenderer, b: Button, x: f32, y: f32) -> bool {
     r.pointer.last = Some((x, y));
     if interactive_dashboard(r)
         && matches!(b, Button::Left | Button::Middle)
-        && r.pointer.left.is_some_and(|p| p.hit == Some(Hit::Dashboard))
+        && r.pointer
+            .left
+            .is_some_and(|p| p.hit == Some(Hit::Dashboard))
     {
         r.pointer.left = None;
         to_dashboard(r, DashboardMouseKind::Release, Some(b), x, y);
@@ -822,13 +838,10 @@ pub fn finger_up(r: &mut AppRenderer, id: u64, x: f32, y: f32, now_ms: u64) -> b
         TouchDrag::Undecided => {
             let hit = r.hit_map.hit(t.x0, t.y0);
             let long = now_ms.saturating_sub(t.t0) >= LONG_PRESS_MS;
-            let double = r
-                .pointer
-                .last_tap
-                .is_some_and(|(at, tx, ty)| {
-                    now_ms.saturating_sub(at) <= DOUBLE_TAP_MS
-                        && (tx - t.x0).hypot(ty - t.y0) < TAP_SLOP_PT * r.hit_map.px_per_pt
-                });
+            let double = r.pointer.last_tap.is_some_and(|(at, tx, ty)| {
+                now_ms.saturating_sub(at) <= DOUBLE_TAP_MS
+                    && (tx - t.x0).hypot(ty - t.y0) < TAP_SLOP_PT * r.hit_map.px_per_pt
+            });
             r.pointer.last_tap = (!double).then_some((now_ms, t.x0, t.y0));
             if hit == Some(Hit::Field) && field_mode(r) {
                 if double {

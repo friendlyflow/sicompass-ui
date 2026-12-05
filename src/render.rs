@@ -1609,7 +1609,11 @@ pub fn layer_spans(marks: &[LayerMark], totals: DrawCounts) -> Vec<LayerSpan> {
     let mut from = DrawCounts::default();
     let mut clip = None;
     let held = |at: usize, from: usize, total: usize| at.min(total).max(from);
-    for next in marks.iter().map(|m| (Some(m.at), m.clip)).chain([(None, None)]) {
+    for next in marks
+        .iter()
+        .map(|m| (Some(m.at), m.clip))
+        .chain([(None, None)])
+    {
         let to = match next.0 {
             Some(at) => DrawCounts {
                 rects: held(at.rects, from.rects, totals.rects),
@@ -1772,13 +1776,21 @@ pub fn draw_frame(app: &mut AppState) {
 
         if !app.renderer.privacy_blank {
             let totals = DrawCounts {
-                rects: app.rect_renderer.as_ref().map_or(0, |rr| rr.upload(&app.device)),
+                rects: app
+                    .rect_renderer
+                    .as_ref()
+                    .map_or(0, |rr| rr.upload(&app.device)),
                 glyphs: 0,
                 color_glyphs: 0,
-                images: app.image_renderer.as_ref().map_or(0, |ir| ir.upload(&app.device)),
+                images: app
+                    .image_renderer
+                    .as_ref()
+                    .map_or(0, |ir| ir.upload(&app.device)),
             };
-            let (glyphs, color_glyphs) =
-                app.font_renderer.as_ref().map_or((0, 0), |fr| fr.upload(&app.device));
+            let (glyphs, color_glyphs) = app
+                .font_renderer
+                .as_ref()
+                .map_or((0, 0), |fr| fr.upload(&app.device));
             let totals = DrawCounts {
                 glyphs,
                 color_glyphs,
@@ -1794,7 +1806,14 @@ pub fn draw_frame(app: &mut AppState) {
                     rr.draw_range(&app.device, cb, extent, span.rects);
                 }
                 if let Some(fr) = &app.font_renderer {
-                    fr.draw_range(&app.device, cb, frame, extent, span.glyphs, span.color_glyphs);
+                    fr.draw_range(
+                        &app.device,
+                        cb,
+                        frame,
+                        extent,
+                        span.glyphs,
+                        span.color_glyphs,
+                    );
                 }
                 if let Some(ir) = &app.image_renderer {
                     ir.draw_range(&app.device, cb, extent, span.images);
@@ -1958,8 +1977,14 @@ mod tests {
     fn layers_split_every_queue_and_carry_their_clip() {
         let clip = Some([10.0, 20.0, 100.0, 50.0]);
         let marks = [
-            LayerMark { at: counts(6, 12, 0, 1), clip },
-            LayerMark { at: counts(12, 18, 0, 1), clip: None },
+            LayerMark {
+                at: counts(6, 12, 0, 1),
+                clip,
+            },
+            LayerMark {
+                at: counts(12, 18, 0, 1),
+                clip: None,
+            },
         ];
         let spans = layer_spans(&marks, counts(18, 30, 0, 3));
         assert_eq!(spans.len(), 3);
@@ -1968,15 +1993,28 @@ mod tests {
         assert_eq!(spans[1].glyphs, 12..18);
         assert_eq!(spans[1].images, 1..1);
         assert_eq!(spans[1].clip, clip);
-        assert_eq!((spans[2].rects.clone(), spans[2].images.clone(), spans[2].clip), (12..18, 1..3, None));
+        assert_eq!(
+            (
+                spans[2].rects.clone(),
+                spans[2].images.clone(),
+                spans[2].clip
+            ),
+            (12..18, 1..3, None)
+        );
     }
 
     #[test]
     fn empty_layers_are_left_out_and_marks_past_the_upload_are_held() {
         let marks = [
-            LayerMark { at: counts(0, 0, 0, 0), clip: Some([0.0; 4]) },
+            LayerMark {
+                at: counts(0, 0, 0, 0),
+                clip: Some([0.0; 4]),
+            },
             // Text overflowed: only 24 glyph vertices were uploaded.
-            LayerMark { at: counts(6, 48, 0, 0), clip: None },
+            LayerMark {
+                at: counts(6, 48, 0, 0),
+                clip: None,
+            },
         ];
         let spans = layer_spans(&marks, counts(12, 24, 0, 0));
         assert_eq!(spans.len(), 2);
@@ -1987,9 +2025,15 @@ mod tests {
 
     #[test]
     fn a_clip_is_held_to_the_screen() {
-        let extent = vk::Extent2D { width: 800, height: 600 };
+        let extent = vk::Extent2D {
+            width: 800,
+            height: 600,
+        };
         let r = clip_rect([-10.0, 590.5, 100.0, 40.0], extent);
-        assert_eq!((r.offset.x, r.offset.y, r.extent.width, r.extent.height), (0, 590, 90, 10));
+        assert_eq!(
+            (r.offset.x, r.offset.y, r.extent.width, r.extent.height),
+            (0, 590, 90, 10)
+        );
         let off = clip_rect([900.0, 10.0, 50.0, 50.0], extent);
         assert_eq!(off.extent.width, 0);
     }

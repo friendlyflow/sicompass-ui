@@ -944,7 +944,9 @@ fn parse_declaration<'i>(
         "opacity" => Declaration::Opacity(crate::motion::parse_opacity(input)?),
         "transform" => Declaration::Transform(crate::motion::parse_transform(input)?),
         "animation" => Declaration::Animation(crate::motion::parse_animation(input)?),
-        "animation-name" => Declaration::AnimationName(crate::motion::parse_animation_names(input)?),
+        "animation-name" => {
+            Declaration::AnimationName(crate::motion::parse_animation_names(input)?)
+        }
         "animation-duration" => Declaration::AnimationDuration(crate::motion::parse_times(input)?),
         "animation-timing-function" => {
             Declaration::AnimationTiming(crate::motion::parse_timings(input)?)
@@ -953,13 +955,19 @@ fn parse_declaration<'i>(
         "animation-iteration-count" => {
             Declaration::AnimationIterations(crate::motion::parse_iteration_list(input)?)
         }
-        "animation-direction" => Declaration::AnimationDirection(crate::motion::parse_directions(input)?),
-        "animation-fill-mode" => Declaration::AnimationFill(crate::motion::parse_fill_modes(input)?),
+        "animation-direction" => {
+            Declaration::AnimationDirection(crate::motion::parse_directions(input)?)
+        }
+        "animation-fill-mode" => {
+            Declaration::AnimationFill(crate::motion::parse_fill_modes(input)?)
+        }
         "transition" => Declaration::Transition(crate::motion::parse_transition(input)?),
         "transition-property" => {
             Declaration::TransitionProperty(crate::motion::parse_transition_properties(input)?)
         }
-        "transition-duration" => Declaration::TransitionDuration(crate::motion::parse_times(input)?),
+        "transition-duration" => {
+            Declaration::TransitionDuration(crate::motion::parse_times(input)?)
+        }
         "transition-timing-function" => {
             Declaration::TransitionTiming(crate::motion::parse_timings(input)?)
         }
@@ -1066,7 +1074,9 @@ fn parse_keyframes<'i>(input: &mut CssParser<'i, '_>) -> crate::motion::Keyframe
                     match o.next()? {
                         Token::Ident(n) if n.eq_ignore_ascii_case("from") => Ok(0.0),
                         Token::Ident(n) if n.eq_ignore_ascii_case("to") => Ok(1.0),
-                        Token::Percentage { unit_value, .. } if (0.0..=1.0).contains(unit_value) => {
+                        Token::Percentage { unit_value, .. }
+                            if (0.0..=1.0).contains(unit_value) =>
+                        {
                             Ok(*unit_value)
                         }
                         _ => Err(location.new_custom_error(())),
@@ -1093,7 +1103,9 @@ fn parse_keyframes<'i>(input: &mut CssParser<'i, '_>) -> crate::motion::Keyframe
                 Declaration::Background(c) => values.background = Some(c),
                 Declaration::Border(None, Some(c)) => values.border_color = Some(c),
                 Declaration::AnimationTiming(t) => timing = t.first().copied(),
-                _ => warn_once("in @keyframes, a property that is not opacity, transform or a colour"),
+                _ => warn_once(
+                    "in @keyframes, a property that is not opacity, transform or a colour",
+                ),
             }
         }
         for offset in offsets {
@@ -1307,9 +1319,15 @@ fn style_of(sheets: &[&Stylesheet], path: &[StyleNode], parent: &Style, env: &St
     style.motion.keyframes = (0..animations.count())
         .map(|i| {
             let name = &animations.names[i];
-            let found = sheets.iter().rev().find_map(|s| s.keyframes.get(name)).cloned();
+            let found = sheets
+                .iter()
+                .rev()
+                .find_map(|s| s.keyframes.get(name))
+                .cloned();
             if found.is_none() {
-                warn_once(&format!("animation {name}, with no @keyframes of that name"));
+                warn_once(&format!(
+                    "animation {name}, with no @keyframes of that name"
+                ));
             }
             found
         })
@@ -2283,7 +2301,10 @@ mod tests {
             Keyframe {
                 offset: 0.0,
                 values: KeyframeValues {
-                    transform: Some(vec![TransformFn::Translate(Length::Px(0.0), Length::Px(6.0))]),
+                    transform: Some(vec![TransformFn::Translate(
+                        Length::Px(0.0),
+                        Length::Px(6.0)
+                    )]),
                     opacity: Some(0.5),
                     ..Default::default()
                 },
@@ -2291,7 +2312,13 @@ mod tests {
             }
         );
         // The width is left out, the colour and the timing stay.
-        assert_eq!(frames[1].values, KeyframeValues { background: Some(0x123456FF), ..Default::default() });
+        assert_eq!(
+            frames[1].values,
+            KeyframeValues {
+                background: Some(0x123456FF),
+                ..Default::default()
+            }
+        );
         assert_eq!(frames[1].timing, Some(Timing::Linear));
         assert_eq!(frames[2].offset, 0.75);
         assert_eq!(frames[3].values.border_color, Some(0xFF0000FF));
@@ -2300,12 +2327,18 @@ mod tests {
     }
 
     fn li_of(sheet: &Stylesheet) -> Style {
-        compute(&[sheet], &[node("ul", &[]), node("li", &[])], &StyleEnv::default())
+        compute(
+            &[sheet],
+            &[node("ul", &[]), node("li", &[])],
+            &StyleEnv::default(),
+        )
     }
 
     #[test]
     fn an_animation_finds_its_keyframes_and_the_latest_sheet_wins() {
-        let first = Stylesheet::parse("@keyframes spin { to { transform: rotate(1turn) } } li { animation: spin 2s linear infinite }");
+        let first = Stylesheet::parse(
+            "@keyframes spin { to { transform: rotate(1turn) } } li { animation: spin 2s linear infinite }",
+        );
         let later = Stylesheet::parse("@keyframes spin { to { opacity: 0.5 } }");
         let path = [node("ul", &[]), node("li", &[])];
         let style = compute(&[&first, &later], &path, &StyleEnv::default());
@@ -2319,7 +2352,8 @@ mod tests {
 
     #[test]
     fn opacity_transform_and_transitions_are_not_inherited() {
-        let css = "ul { opacity: 0.5; transform: scale(2); transition: opacity 1s } li { color: #111 }";
+        let css =
+            "ul { opacity: 0.5; transform: scale(2); transition: opacity 1s } li { color: #111 }";
         let ul = style(css, &[node("ul", &[])]);
         assert_eq!(ul.motion.opacity, 0.5);
         assert!(ul.motion.is_active());
@@ -2330,7 +2364,9 @@ mod tests {
 
     #[test]
     fn longhands_change_one_list_each() {
-        let s = li("li { animation: a 1s; animation-duration: 2s, 3s; animation-iteration-count: infinite; animation-fill-mode: both }");
+        let s = li(
+            "li { animation: a 1s; animation-duration: 2s, 3s; animation-iteration-count: infinite; animation-fill-mode: both }",
+        );
         let a = s.motion.animations.get(0);
         assert_eq!(a.duration_ms, 2000.0);
         assert_eq!(a.iterations, crate::motion::Iterations::Infinite);
@@ -2349,8 +2385,14 @@ mod tests {
             reduce_motion: true,
             ..Default::default()
         };
-        assert_eq!(compute(&[&sheet], &path, &StyleEnv::default()).color, Some(0x111111FF));
-        assert_eq!(compute(&[&sheet], &path, &StyleEnv::default()).background, Some(0x333333FF));
+        assert_eq!(
+            compute(&[&sheet], &path, &StyleEnv::default()).color,
+            Some(0x111111FF)
+        );
+        assert_eq!(
+            compute(&[&sheet], &path, &StyleEnv::default()).background,
+            Some(0x333333FF)
+        );
         assert_eq!(compute(&[&sheet], &path, &still).color, Some(0x222222FF));
         assert_eq!(compute(&[&sheet], &path, &still).background, None);
     }

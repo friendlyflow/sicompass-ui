@@ -827,7 +827,11 @@ mod tests {
         assert!(in_image_view(&r));
         let mut r = renderer(&["<button>go</button>Run"], 0);
         press(&mut r, Keycode::Return);
-        assert!(announced(&r).starts_with("pressed button, Run"), "{}", announced(&r));
+        assert!(
+            announced(&r).starts_with("pressed button, Run"),
+            "{}",
+            announced(&r)
+        );
     }
 
     /// A row with several targets and a list under it: Right past the last target
@@ -835,7 +839,9 @@ mod tests {
     #[test]
     fn right_on_the_last_target_goes_into_the_rows_children() {
         let mut row = FfonElement::new_obj("<image>a.jpg</image><image>b.jpg</image>");
-        row.as_obj_mut().unwrap().push(FfonElement::new_str("inside"));
+        row.as_obj_mut()
+            .unwrap()
+            .push(FfonElement::new_str("inside"));
         let mut root = FfonElement::new_obj("root");
         root.as_obj_mut().unwrap().push(row);
         let mut r = AppRenderer::new();
@@ -1430,8 +1436,15 @@ mod tests {
     /// A checkbox holding pictures: Enter ticks it, and Right goes to the pictures.
     #[test]
     fn right_reaches_the_pictures_in_a_checkbox() {
-        let mut r = renderer(&["<checkbox>Look <image>a.jpg</image><image>b.jpg</image>"], 0);
-        assert!(r.total_list[0].label.starts_with("-c"), "{:?}", r.total_list[0].label);
+        let mut r = renderer(
+            &["<checkbox>Look <image>a.jpg</image><image>b.jpg</image>"],
+            0,
+        );
+        assert!(
+            r.total_list[0].label.starts_with("-c"),
+            "{:?}",
+            r.total_list[0].label
+        );
         press(&mut r, Keycode::Right);
         assert_eq!(r.coordinate, Coordinate::InElement);
         assert_eq!(r.nav_targets.len(), 2);
@@ -1444,14 +1457,21 @@ mod tests {
     /// first, and the mode is left behind.
     #[test]
     fn enter_on_several_targets_uses_the_first_like_element_mode() {
-        let mut r = renderer(&["<image>a.jpg</image> <link>u</link> <image>b.jpg</image>"], 0);
+        let mut r = renderer(
+            &["<image>a.jpg</image> <link>u</link> <image>b.jpg</image>"],
+            0,
+        );
         press(&mut r, Keycode::Return);
         assert!(in_image_view(&r));
         assert_eq!(r.dashboard_image_path, "a.jpg");
         press(&mut r, Keycode::Right);
         assert_eq!(r.dashboard_image_path, "b.jpg", "the big view steps on");
         press(&mut r, Keycode::Escape);
-        assert_eq!(r.coordinate, Coordinate::General, "back where Enter was pressed");
+        assert_eq!(
+            r.coordinate,
+            Coordinate::General,
+            "back where Enter was pressed"
+        );
 
         let row = "<button>one</button>First <button>two</button>Second";
         let mut r = renderer(&[row], 0);
@@ -1462,7 +1482,10 @@ mod tests {
         assert_eq!(provider.pressed(), ["one"]);
         assert_eq!(r.coordinate, Coordinate::General);
 
-        let mut r = renderer(&["Go <link>/no/such.json</link> or <link>/none.json</link>"], 0);
+        let mut r = renderer(
+            &["Go <link>/no/such.json</link> or <link>/none.json</link>"],
+            0,
+        );
         press(&mut r, Keycode::Return);
         assert_eq!(r.coordinate, Coordinate::General, "a dead link stays put");
         assert!(r.nav_targets.is_empty());

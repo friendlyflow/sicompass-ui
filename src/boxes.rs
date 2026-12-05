@@ -1034,7 +1034,12 @@ mod tests {
             300.0,
             &[],
         );
-        let places = |l: &RowLayout| l.boxes.iter().map(|b| (b.x, b.y, b.w, b.h)).collect::<Vec<_>>();
+        let places = |l: &RowLayout| {
+            l.boxes
+                .iter()
+                .map(|b| (b.x, b.y, b.w, b.h))
+                .collect::<Vec<_>>()
+        };
         assert_eq!(places(&still), places(&moving));
         assert_eq!((still.width, still.height), (moving.width, moving.height));
     }
@@ -1047,7 +1052,10 @@ mod tests {
         let parents: Vec<_> = layout.boxes.iter().map(|b| b.parent).collect();
         assert_eq!(parents, vec![None, Some(0), Some(1), Some(0)]);
         let target = layout.targets[0];
-        assert!(matches!(layout.boxes[target.box_index as usize].content, PlacedContent::Media { .. }));
+        assert!(matches!(
+            layout.boxes[target.box_index as usize].content,
+            PlacedContent::Media { .. }
+        ));
     }
 
     /// Element mode's frame goes inside its target, and what is in the target stays

@@ -45,7 +45,6 @@ pub mod layout;
 pub mod list;
 pub mod live_search;
 pub mod motion;
-pub mod sound;
 pub mod pointer;
 pub mod provider;
 pub mod rectangle;
@@ -53,6 +52,7 @@ pub mod registry;
 pub mod session_mode;
 pub mod shaders;
 pub mod shortcuts;
+pub mod sound;
 pub mod state;
 pub mod style;
 pub mod text;
@@ -60,9 +60,9 @@ pub mod unicode_search;
 pub mod video;
 
 #[cfg(test)]
-mod launcher_mode_tests;
-#[cfg(test)]
 mod canvas_tests;
+#[cfg(test)]
+mod launcher_mode_tests;
 #[cfg(test)]
 mod pointer_tests;
 #[cfg(test)]
