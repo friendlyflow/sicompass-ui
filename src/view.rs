@@ -1566,13 +1566,14 @@ fn update_view(app: &mut AppState) {
                 scroll_search: p.scroll_search,
                 error: p.error,
             };
-            let frame = match crate::provider::get_active_provider(&mut app.renderer) {
+            let (frame, rules) = match crate::provider::get_active_provider(&mut app.renderer) {
                 Some(prov) => {
                     if prev_size != (cols, rows) {
                         prov.dashboard_resize(rows, cols);
                     }
                     prov.set_dashboard_palette(palette);
-                    prov.dashboard_render(cols, rows)
+                    let frame = prov.dashboard_render(cols, rows);
+                    (frame, prov.dashboard_rules())
                 }
                 None => return,
             };
@@ -1704,6 +1705,17 @@ fn update_view(app: &mut AppState) {
                         let x0 = (start as f32 * cell_w).round();
                         let x1 = (col as f32 * cell_w).round();
                         rr.prepare_rectangle(x0, y0, x1 - x0, y1 - y0, bg, 0.0);
+                    }
+                }
+
+                // The provider's rules: thin lines along cell edges, over the
+                // backgrounds and under the text, as thick as the header's
+                // separator above. A line is centred on its edge and rounded to
+                // whole pixels, so a rule between two filled cells covers the
+                // same pixels as the seam between them.
+                for rule in &rules {
+                    if let Some((x, y, w, h)) = rule_rect(rule, cols, rows, cell_w, &row_y) {
+                        rr.prepare_rectangle(x, y, w, h, rule.color, 0.0);
                     }
                 }
 
@@ -5763,6 +5775,104 @@ pub(crate) fn split_image_label<'a>(label: &'a str, path: &str) -> (&'a str, &'a
         (prefix, suffix, has_prefix)
     } else {
         ("-p ", "", false)
+    }
+}
+
+/// Where a provider's rule lands, in pixels, as `(x, y, w, h)`: 1 px thick, on
+/// the pixel row or column that starts at its edge, and pulled inside the grid
+/// at the far edges so the bottom and right borders show. `row_y` places a row
+/// the way the cell pass does, half-gaps included. `None` for a rule that
+/// spans nothing or lies outside the grid.
+fn rule_rect(
+    rule: &sicompass_sdk::DashboardRule,
+    cols: u16,
+    rows: u16,
+    cell_w: f32,
+    row_y: &dyn Fn(u16) -> f32,
+) -> Option<(f32, f32, f32, f32)> {
+    const THICK: f32 = 1.0;
+    let col_x = |col: u16| (col as f32 * cell_w).round();
+    match rule.axis {
+        sicompass_sdk::RuleAxis::Horizontal => {
+            let to = rule.to.min(cols);
+            if rule.at > rows || rule.from >= to {
+                return None;
+            }
+            let y = row_y(rule.at).min(row_y(rows) - THICK);
+            let (x0, x1) = (col_x(rule.from), col_x(to));
+            Some((x0, y, x1 - x0, THICK))
+        }
+        sicompass_sdk::RuleAxis::Vertical => {
+            let to = rule.to.min(rows);
+            if rule.at > cols || rule.from >= to {
+                return None;
+            }
+            let x = col_x(rule.at).min(col_x(cols) - THICK);
+            let (y0, y1) = (row_y(rule.from), row_y(to));
+            Some((x, y0, THICK, y1 - y0))
+        }
+    }
+}
+
+#[cfg(test)]
+mod rule_tests {
+    use super::rule_rect;
+    use sicompass_sdk::{DashboardRule, RuleAxis};
+
+    fn rule(axis: RuleAxis, at: u16, from: u16, to: u16) -> DashboardRule {
+        DashboardRule {
+            axis,
+            at,
+            from,
+            to,
+            color: 0x2D4A28FF,
+        }
+    }
+
+    /// 10 px cells, 20 px rows, a grid starting at y 30.
+    fn place(r: DashboardRule) -> Option<(f32, f32, f32, f32)> {
+        rule_rect(&r, 8, 4, 10.0, &|row| 30.0 + row as f32 * 20.0)
+    }
+
+    /// A rule is one pixel thick and lies on its edge: no row of its own.
+    #[test]
+    fn a_rule_is_one_pixel_on_its_edge() {
+        assert_eq!(
+            place(rule(RuleAxis::Horizontal, 1, 2, 5)),
+            Some((20.0, 50.0, 30.0, 1.0))
+        );
+        assert_eq!(
+            place(rule(RuleAxis::Vertical, 3, 0, 2)),
+            Some((30.0, 30.0, 1.0, 40.0))
+        );
+    }
+
+    /// The bottom and right borders sit on the grid's far edges, and are
+    /// pulled inside it so they show.
+    #[test]
+    fn the_far_edges_are_drawn_inside_the_grid() {
+        assert_eq!(
+            place(rule(RuleAxis::Horizontal, 4, 0, 8)),
+            Some((0.0, 109.0, 80.0, 1.0))
+        );
+        assert_eq!(
+            place(rule(RuleAxis::Vertical, 8, 0, 4)),
+            Some((79.0, 30.0, 1.0, 80.0))
+        );
+    }
+
+    /// A rule running past the grid stops at it, and one outside it or
+    /// spanning nothing is not drawn.
+    #[test]
+    fn a_rule_is_clipped_to_the_grid() {
+        assert_eq!(
+            place(rule(RuleAxis::Horizontal, 0, 6, u16::MAX)),
+            Some((60.0, 30.0, 20.0, 1.0))
+        );
+        assert_eq!(place(rule(RuleAxis::Horizontal, 5, 0, 8)), None);
+        assert_eq!(place(rule(RuleAxis::Vertical, 9, 0, 4)), None);
+        assert_eq!(place(rule(RuleAxis::Vertical, 2, 3, 3)), None);
+        assert_eq!(place(rule(RuleAxis::Horizontal, 1, 8, u16::MAX)), None);
     }
 }
 

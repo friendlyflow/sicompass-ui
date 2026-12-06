@@ -619,7 +619,7 @@ pub(crate) enum Click {
 /// predicates, so it follows what Enter and Right do here.
 ///
 /// - The provider list: Right, into the provider.
-/// - An editor's line: `i`, to edit it (Enter there appends a line). One with
+/// - An editor's line: `i`, to edit it (Enter there does nothing). One with
 ///   children opens.
 /// - Beside the targets of a row of several: its children, or nothing.
 /// - A checkbox, a radio choice, a link, a button, a lone image: Enter.
@@ -1714,21 +1714,20 @@ pub static SHORTCUTS: &[Shortcut] = &[
         handle: handlers::handle_delete_forward,
     },
     // ---- Return ----------------------------------------------------------
-    // General: Enter → append — editor providers only, at any depth. Listed
-    // first so it takes priority over the `handle_enter_general` rows below
-    // (which would otherwise capture an editor element at depth >= 2 via
-    // `avail_enter_op`'s `not_at_root`). In non-editor providers Enter never
-    // appends: it falls through to the activate/follow-link/op rows, and is
-    // inert at root.
+    // General: Enter does nothing in an editor provider, at any depth. It used
+    // to append a line, which a user took for a slip of the key: Ctrl+A is how
+    // a line is added. Listed first, and unlabelled so no key list offers it,
+    // to stop Enter reaching the `handle_enter_general` rows below, which would
+    // commit the row's text unchanged (an editor's lines are `<input>`s).
     Shortcut {
         key: Keycode::Return,
         key2: Some(Keycode::KpEnter),
         ctrl: false,
         shift: false,
         modes: &[Coordinate::General],
-        label: "Enter  Append",
+        label: "",
         is_available: is_editor,
-        handle: handlers::handle_append,
+        handle: handlers::ignore_key,
     },
     // General: Enter → change a checkbox or a radio choice, whatever it holds. Before
     // the rows below: a link, button, picture or video in it is reached with Right.

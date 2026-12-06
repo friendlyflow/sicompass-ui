@@ -46,7 +46,6 @@ hint-enter-activate = Enter  Activer
 hint-enter-toggle = Enter  Basculer
 hint-enter-confirm = Enter  Confirmer
 hint-enter-execute = Enter  Exécuter
-hint-enter-append = Enter  Ajouter
 hint-enter-open = Enter  Ouvrir
 hint-enter-follow-link = Enter  Suivre lien
 hint-enter-go-to-element = Enter  Aller à élém.

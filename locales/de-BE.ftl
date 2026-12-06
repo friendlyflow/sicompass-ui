@@ -46,7 +46,6 @@ hint-enter-activate = Enter  Aktivieren
 hint-enter-toggle = Enter  Umschalten
 hint-enter-confirm = Enter  Bestätigen
 hint-enter-execute = Enter  Ausführen
-hint-enter-append = Enter  Anhängen
 hint-enter-open = Enter  Öffnen
 hint-enter-follow-link = Enter  Link folgen
 hint-enter-go-to-element = Enter  Zum Element

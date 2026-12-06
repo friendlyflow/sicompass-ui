@@ -46,7 +46,6 @@ hint-enter-activate = Enter  Activeer
 hint-enter-toggle = Enter  Wissel
 hint-enter-confirm = Enter  Bevestig
 hint-enter-execute = Enter  Voer uit
-hint-enter-append = Enter  Voeg toe
 hint-enter-open = Enter  Open
 hint-enter-follow-link = Enter  Volg link
 hint-enter-go-to-element = Enter  Ga naar elem.
