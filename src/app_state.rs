@@ -171,6 +171,11 @@ impl ManualText {
 /// app hands its value to [`LineNumbers::from_setting`].
 pub const LINE_NUMBERS_SETTING: &str = "textEditorLineNumbers";
 
+/// The provider [`LINE_NUMBERS_SETTING`] belongs to. Its lines are the only ones
+/// numbered: another editor's rows (the spreadsheet's cells) are lines of a file
+/// too, and a number in front of each is noise there.
+pub const LINE_NUMBERS_PROVIDER: &str = "texteditor";
+
 /// What the list prefix of a line of a file says about where it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LineNumbers {

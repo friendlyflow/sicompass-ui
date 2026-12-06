@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.10
+
+- The text editor's line numbers setting numbers the text editor's lines only. Another editor's lines, such as the spreadsheet's cells, have no number in their list prefix.
+
 ## 0.2.9
 
 Needs sicompass-sdk 0.9.19.

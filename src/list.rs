@@ -989,6 +989,15 @@ pub(crate) fn shown_line_number(
     {
         return None;
     }
+    // The setting is the text editor's: another editor's lines go unnumbered.
+    let provider = r
+        .current_id
+        .get(0)
+        .and_then(|i| r.providers.get(i))
+        .map(|p| p.name());
+    if provider.is_some_and(|name| name != crate::app_state::LINE_NUMBERS_PROVIDER) {
+        return None;
+    }
     let row = text_ref_at(&r.ffon, &item.id)?;
     let inner = tags::extract_input(row)?;
     let line = tags::extract_src(&inner)
@@ -3473,6 +3482,30 @@ mod markup_scope_tests {
         let mut r = file_renderer(&["a", "b", "c"], 0, LineNumbers::Relative);
         r.filtered_list_indices = vec![0, 2];
         assert_eq!(numbers(&r)[2], Some(3));
+    }
+
+    /// The setting is the text editor's: the lines of another editor (the
+    /// spreadsheet's cells) get no number, and the text editor's still do.
+    #[test]
+    fn only_the_text_editor_numbers_its_lines() {
+        use crate::app_state::LineNumbers;
+        struct Named(&'static str);
+        impl sicompass_sdk::provider::Provider for Named {
+            fn name(&self) -> &str {
+                self.0
+            }
+            fn has_editor_semantics(&self) -> bool {
+                true
+            }
+            fn fetch(&mut self) -> Vec<FfonElement> {
+                Vec::new()
+            }
+        }
+        for (name, expected) in [("spreadsheet", None), ("texteditor", Some(1))] {
+            let mut r = file_renderer(&["a", "b"], 0, LineNumbers::Absolute);
+            r.providers.push(Box::new(Named(name)));
+            assert_eq!(numbers(&r)[0], expected, "{name}");
+        }
     }
 
     /// Only a line of a file has a number: not a folder's rows, and not an ordinary row.
