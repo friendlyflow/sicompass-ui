@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.9
+
+Needs sicompass-sdk 0.9.19.
+
+- A dashboard can have thin lines. A plugin names them (`dashboard_rules`, protocol 1.7) and the window draws them 1 px thick along the cell edges, over the cell fills and under the text, for a table's borders.
+- Enter does nothing in the general mode of an editor, such as the text editor and the spreadsheet. It used to add a line, which people took for a slip of the key. Ctrl+A adds one.
+
 ## 0.2.8
 
 - The window draws only when something changed: a key, the mouse, a program's news, something moving, the caret blinking, and at least once a second. In between it sleeps until input comes, so an idle window uses next to no processor time. While anything happens it keeps 60 frames a second, and a dashboard or a game draws every frame as before.
