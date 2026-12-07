@@ -1749,23 +1749,9 @@ pub static SHORTCUTS: &[Shortcut] = &[
         handle: handlers::handle_delete_forward,
     },
     // ---- Return ----------------------------------------------------------
-    // General: Enter does nothing in an editor provider, at any depth. It used
-    // to append a line, which a user took for a slip of the key: Ctrl+A is how
-    // a line is added. Listed first, and unlabelled so no key list offers it,
-    // to stop Enter reaching the `handle_enter_general` rows below, which would
-    // commit the row's text unchanged (an editor's lines are `<input>`s).
-    Shortcut {
-        key: Keycode::Return,
-        key2: Some(Keycode::KpEnter),
-        ctrl: false,
-        shift: false,
-        modes: &[Coordinate::General],
-        label: "",
-        is_available: is_editor,
-        handle: handlers::ignore_key,
-    },
-    // General: Enter → change a checkbox or a radio choice, whatever it holds. Before
-    // the rows below: a link, button, picture or video in it is reached with Right.
+    // General: Enter → change a checkbox or a radio choice, whatever it holds.
+    // First, in an editor too, and before the rows below: a link, button,
+    // picture or video in it is reached with Right.
     Shortcut {
         key: Keycode::Return,
         key2: Some(Keycode::KpEnter),
@@ -1775,6 +1761,23 @@ pub static SHORTCUTS: &[Shortcut] = &[
         label: "Enter  Toggle",
         is_available: avail_enter_toggle,
         handle: handlers::handle_enter_general,
+    },
+    // General: Enter does nothing in an editor provider, at any depth. It used
+    // to append a line, which a user took for a slip of the key: Ctrl+A is how
+    // a line is added. Unlabelled so no key list offers it, and before the
+    // other `handle_enter_general` rows below, which would commit the row's text
+    // unchanged (an editor's lines are `<input>`s). After the toggle row: an
+    // editor's checkboxes and radio choices (the word processor's page size)
+    // still change with Enter.
+    Shortcut {
+        key: Keycode::Return,
+        key2: Some(Keycode::KpEnter),
+        ctrl: false,
+        shift: false,
+        modes: &[Coordinate::General],
+        label: "",
+        is_available: is_editor,
+        handle: handlers::ignore_key,
     },
     // General: Enter on a row with several targets → what Enter in element mode does
     // on the first. After the toggle row: a checkbox or a radio choice is changed.
@@ -3550,6 +3553,63 @@ mod tests {
         r.coordinate = Coordinate::General;
         dispatch_key(&mut r, Some(Keycode::S), no_mod());
         assert_eq!(r.coordinate, Coordinate::Scroll);
+    }
+
+    /// Enter does nothing on an editor's line, but still picks a radio choice
+    /// in it: the word processor's page size and fonts are radio groups.
+    #[test]
+    fn enter_in_an_editor_picks_a_radio_choice_and_leaves_a_line() {
+        use sicompass_sdk::ffon::FfonElement;
+        use sicompass_sdk::provider::Provider;
+        use std::sync::{Arc, Mutex};
+        struct Editor(Arc<Mutex<Vec<(String, String)>>>);
+        impl Provider for Editor {
+            fn name(&self) -> &str {
+                "wordprocessor"
+            }
+            fn fetch(&mut self) -> Vec<FfonElement> {
+                Vec::new()
+            }
+            fn has_editor_semantics(&self) -> bool {
+                true
+            }
+            fn on_radio_change(&mut self, group: &str, value: &str) {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((group.to_owned(), value.to_owned()));
+            }
+        }
+        let picked = Arc::new(Mutex::new(Vec::new()));
+        let mut group = FfonElement::new_obj("<radio>page size");
+        group.as_obj_mut().unwrap().push(FfonElement::new_str(
+            sicompass_sdk::tags::format_checked("A4"),
+        ));
+        group.as_obj_mut().unwrap().push(FfonElement::new_str("A5"));
+        let mut root = FfonElement::new_obj("word processor");
+        root.as_obj_mut()
+            .unwrap()
+            .push(FfonElement::new_str("<input>line one</input>"));
+        root.as_obj_mut().unwrap().push(group);
+        let mut r = AppRenderer::new();
+        r.ffon = vec![root];
+        r.providers.push(Box::new(Editor(picked.clone())));
+        r.coordinate = Coordinate::General;
+
+        r.current_id = sicompass_sdk::ffon::IdArray::new();
+        r.current_id.push(0);
+        r.current_id.push(0);
+        let before = r.ffon.clone();
+        dispatch_key(&mut r, Some(Keycode::Return), no_mod());
+        assert_eq!(r.ffon, before, "Enter on a line does nothing");
+
+        r.current_id.set_last(1);
+        r.current_id.push(1);
+        dispatch_key(&mut r, Some(Keycode::Return), no_mod());
+        assert_eq!(
+            picked.lock().unwrap().as_slice(),
+            [("page size".to_owned(), "A5".to_owned())]
+        );
     }
 
     #[test]

@@ -872,6 +872,35 @@ pub fn completions(renderer: &mut AppRenderer) -> sicompass_sdk::provider::Compl
         .unwrap_or_default()
 }
 
+/// What the active provider can do with the field being edited and its
+/// selection, listed first when Ctrl+: opens the field's list.
+pub fn field_actions(
+    renderer: &mut AppRenderer,
+    field: &sicompass_sdk::input::FieldContext,
+) -> Vec<sicompass_sdk::provider::ListItem> {
+    let Some(idx) = renderer.current_id.get(0) else {
+        return Vec::new();
+    };
+    renderer
+        .providers
+        .get_mut(idx)
+        .map(|p| p.field_actions(field))
+        .unwrap_or_default()
+}
+
+/// The field as the active provider's action `data` leaves it, or `None`.
+pub fn apply_field_action(
+    renderer: &mut AppRenderer,
+    data: &str,
+    field: &sicompass_sdk::input::FieldContext,
+) -> Option<sicompass_sdk::input::Edited> {
+    let idx = renderer.current_id.get(0)?;
+    renderer
+        .providers
+        .get_mut(idx)
+        .and_then(|p| p.apply_field_action(data, field))
+}
+
 /// Execute a command with the selected list item.
 pub fn execute_command(renderer: &mut AppRenderer, command: &str, selected_item: &str) -> bool {
     let idx = match renderer.current_id.get(0) {

@@ -304,6 +304,16 @@ pub struct FontRenderer {
     bold_face: ft::FT_Face,
     /// Whether text is being drawn bold right now, see [`FontRenderer::set_bold`].
     bold: Cell<bool>,
+    /// Whether text is being drawn slanted, see [`FontRenderer::set_italic`].
+    italic: Cell<bool>,
+    /// Faces of the computer's fonts a canvas's styled text asked for, loaded once
+    /// each. Slot `n` is entry `n - 1`. See [`FontRenderer::styled_face`].
+    styled_faces: RefCell<Vec<StyledFace>>,
+    /// Which slot each (family, bold, italic) got.
+    styled_slots: RefCell<HashMap<(String, bool, bool), u8>>,
+    /// The styled face text is drawn in right now, `0` for none. See
+    /// [`FontRenderer::set_styled`].
+    styled: Cell<u8>,
 
     // ---- Glyph metrics and atlas -------------------------------------------
     // Codepoint -> glyph, populated lazily by `ensure_glyph`. Interior-mutable
@@ -362,6 +372,37 @@ unsafe impl Send for FontRenderer {}
 /// Set in a glyph-cache key for a bold glyph, above every Unicode code point.
 const BOLD_GLYPH: u32 = 1 << 24;
 
+/// Set in a glyph-cache key for a slanted glyph. Still above every code point
+/// (U+10FFFF needs 21 bits) and below [`BOLD_GLYPH`].
+const ITALIC_GLYPH: u32 = 1 << 23;
+
+/// Where a styled face's slot goes in a glyph-cache key, above [`BOLD_GLYPH`].
+const STYLED_SHIFT: u32 = 25;
+
+/// The point size styled faces are rasterized at, at the renderer's DPI: 32 pixels
+/// an em at 96 DPI, more than a page's text takes on screen (body text about 13,
+/// a title about 30). The atlas is shared and does not grow, and the app's own
+/// ASCII, regular and bold at 64 points, already fills over half of it, so a
+/// smaller raster is what lets a page in three faces fit beside it. Their metrics
+/// are scaled up by [`STYLED_FACTOR`], so a styled glyph draws at the same `scale`
+/// as any.
+const STYLED_RASTER_PT: u32 = 24;
+const STYLED_FACTOR: f32 = 64.0 / STYLED_RASTER_PT as f32;
+
+/// The most styled faces one renderer loads. A canvas asking for more draws the
+/// rest in the app's font.
+const MAX_STYLED_FACES: usize = 127;
+
+/// A face a canvas's styled text is drawn in, with the file it reads from.
+struct StyledFace {
+    face: ft::FT_Face,
+    /// FreeType reads the face from these bytes for as long as it lives.
+    _bytes: std::sync::Arc<[u8]>,
+    /// Where an underline goes below the baseline and how thick it is, as a share
+    /// of the em.
+    underline: (f32, f32),
+}
+
 /// How far to lower a glyph from the icon face, the last of `faces`, in pixels.
 ///
 /// Bootstrap Icons centres its glyphs on the middle of the em box, far above the
@@ -395,11 +436,53 @@ unsafe fn rasterize_glyph(
     cp: u32,
 ) -> Option<GlyphInfo> {
     unsafe {
+        rasterize_glyph_as(
+            faces, atlas_data, atlas_size, pen_x, pen_y, row_height, cp, false,
+        )
+    }
+}
+
+unsafe extern "C" {
+    /// In FreeType's `ftsynth`, which the bundled build compiles, but missing from
+    /// the `freetype` crate's bindings.
+    fn FT_GlyphSlot_Oblique(slot: ft::FT_GlyphSlot);
+}
+
+/// [`rasterize_glyph`], slanted as italic when `oblique`: the app's fonts have no
+/// italic face, so FreeType leans the outline (`FT_GlyphSlot_Oblique`) before it
+/// is drawn. The advance stays the same, so nothing wraps differently.
+#[allow(clippy::too_many_arguments)]
+unsafe fn rasterize_glyph_as(
+    faces: &[ft::FT_Face],
+    atlas_data: &mut [u8],
+    atlas_size: u32,
+    pen_x: &mut i32,
+    pen_y: &mut i32,
+    row_height: &mut i32,
+    cp: u32,
+    oblique: bool,
+) -> Option<GlyphInfo> {
+    unsafe {
         let face = faces
             .iter()
             .copied()
             .find(|&f| !f.is_null() && ft::FT_Get_Char_Index(f, cp as ft::FT_ULong) != 0)?;
-        if ft::FT_Load_Char(face, cp as ft::FT_ULong, ft::FT_LOAD_RENDER as ft::FT_Int32) != 0 {
+        if oblique {
+            if ft::FT_Load_Char(
+                face,
+                cp as ft::FT_ULong,
+                ft::FT_LOAD_DEFAULT as ft::FT_Int32,
+            ) != 0
+            {
+                return None;
+            }
+            FT_GlyphSlot_Oblique((*face).glyph);
+            if ft::FT_Render_Glyph((*face).glyph, ft::FT_Render_Mode_::FT_RENDER_MODE_NORMAL) != 0 {
+                return None;
+            }
+        } else if ft::FT_Load_Char(face, cp as ft::FT_ULong, ft::FT_LOAD_RENDER as ft::FT_Int32)
+            != 0
+        {
             return None;
         }
         let slot = (*face).glyph;
@@ -464,6 +547,18 @@ unsafe fn rasterize_glyph(
             *row_height = bh;
         }
         Some(gi)
+    }
+}
+
+/// A glyph rasterized at [`STYLED_RASTER_PT`], measured as if at the app font's
+/// 64 points. Its advance is `linear_advance`, FreeType's 16.16 pixels before
+/// hinting rounds it, so a line is as wide as the provider measured it.
+fn styled_metrics(g: GlyphInfo, linear_advance: ft::FT_Fixed) -> GlyphInfo {
+    GlyphInfo {
+        size: g.size.map(|v| v * STYLED_FACTOR),
+        bearing: g.bearing.map(|v| v * STYLED_FACTOR),
+        advance: linear_advance as f32 / 65536.0 * STYLED_FACTOR,
+        ..g
     }
 }
 
@@ -1368,6 +1463,10 @@ impl FontRenderer {
                 dpi: dpi as f32,
                 bold_face,
                 bold: Cell::new(false),
+                italic: Cell::new(false),
+                styled_faces: RefCell::default(),
+                styled_slots: RefCell::default(),
+                styled: Cell::new(0),
                 atlas_size: font_atlas_size,
                 atlas_data: RefCell::new(atlas_data),
                 pen_x: Cell::new(pen_x),
@@ -1422,6 +1521,9 @@ impl FontRenderer {
             if !self.bold_face.is_null() {
                 ft::FT_Done_Face(self.bold_face);
             }
+            for styled in self.styled_faces.borrow_mut().drain(..) {
+                ft::FT_Done_Face(styled.face);
+            }
             ft::FT_Done_FreeType(self.ft_library);
         }
     }
@@ -1436,8 +1538,14 @@ impl FontRenderer {
         if cp < 32 {
             return None;
         }
-        if self.bold.get()
-            && let Some(g) = self.ensure_bold_glyph(cp)
+        let slot = self.styled.get();
+        if slot > 0
+            && let Some(g) = self.ensure_styled_glyph(slot, cp)
+        {
+            return Some(g);
+        }
+        if (self.bold.get() || self.italic.get())
+            && let Some(g) = self.ensure_variant_glyph(cp, self.bold.get(), self.italic.get())
         {
             return Some(g);
         }
@@ -1490,13 +1598,20 @@ impl FontRenderer {
         None
     }
 
-    /// The bold glyph, kept in the same atlas under its own key. `None` for what the
-    /// bold face lacks (an icon, an emoji), which then draws regular.
-    fn ensure_bold_glyph(&self, cp: u32) -> Option<GlyphInfo> {
-        if self.bold_face.is_null() {
+    /// The bold or italic glyph, kept in the same atlas under its own key. `None`
+    /// for what the bold face lacks (an icon, an emoji), which then draws regular.
+    /// Italic is the face's own glyph slanted.
+    fn ensure_variant_glyph(&self, cp: u32, bold: bool, italic: bool) -> Option<GlyphInfo> {
+        if bold && self.bold_face.is_null() {
             return None;
         }
-        let key = cp | BOLD_GLYPH;
+        let mut key = cp;
+        if bold {
+            key |= BOLD_GLYPH;
+        }
+        if italic {
+            key |= ITALIC_GLYPH;
+        }
         if let Some(g) = self.glyphs.borrow().get(&key).copied() {
             return Some(g);
         }
@@ -1506,15 +1621,18 @@ impl FontRenderer {
         let (mut px, mut py, mut rh) = (self.pen_x.get(), self.pen_y.get(), self.row_height.get());
         let result = {
             let mut data = self.atlas_data.borrow_mut();
+            let bold_faces = [self.bold_face];
+            let faces: &[ft::FT_Face] = if bold { &bold_faces } else { &self.faces };
             unsafe {
-                rasterize_glyph(
-                    &[self.bold_face],
+                rasterize_glyph_as(
+                    faces,
                     &mut data,
                     self.atlas_size,
                     &mut px,
                     &mut py,
                     &mut rh,
                     cp,
+                    italic,
                 )
             }
         };
@@ -1538,6 +1656,157 @@ impl FontRenderer {
     /// turns it off again before its next row.
     pub fn set_bold(&self, bold: bool) {
         self.bold.set(bold);
+    }
+
+    /// Draw slanted until told otherwise, as [`FontRenderer::set_bold`].
+    pub fn set_italic(&self, italic: bool) {
+        self.italic.set(italic);
+    }
+
+    /// The slot of `family`'s face closest to `bold` and `italic`, loading it the
+    /// first time, for [`FontRenderer::set_styled`]. The family is found with
+    /// `sicompass_sdk::fonts::face`, as the provider that laid the text out found
+    /// it. An empty family, or one not installed with no stand-in, is the app's own
+    /// font (its bold face for `bold`), loaded as a styled face too so that every
+    /// styled advance is the font's exact width, as the provider measured it.
+    /// `0` when no face could be loaded, which draws the app's font as it is.
+    pub fn styled_face(&self, family: &str, bold: bool, italic: bool) -> u8 {
+        let key = (family.trim().to_lowercase(), bold, italic);
+        if let Some(&slot) = self.styled_slots.borrow().get(&key) {
+            return slot;
+        }
+        let (bytes, index): (std::sync::Arc<[u8]>, u32) =
+            match sicompass_sdk::fonts::face(family, bold, italic) {
+                Some(face) => (std::sync::Arc::clone(face.bytes()), face.index()),
+                None => {
+                    // The app's font stands in. Its bold for bold, and the key it
+                    // is loaded under is shared, so one copy serves every family
+                    // that falls back.
+                    let app_key = (String::new(), bold, false);
+                    if key != app_key {
+                        let slot = self.styled_face("", bold, false);
+                        self.styled_slots.borrow_mut().insert(key, slot);
+                        return slot;
+                    }
+                    let bytes = if bold {
+                        fonts::PRIMARY_BOLD
+                    } else {
+                        fonts::PRIMARY
+                    };
+                    (std::sync::Arc::from(bytes), 0)
+                }
+            };
+        let slot = self.load_styled_face(bytes, index).unwrap_or(0);
+        self.styled_slots.borrow_mut().insert(key, slot);
+        slot
+    }
+
+    fn load_styled_face(&self, bytes: std::sync::Arc<[u8]>, index: u32) -> Option<u8> {
+        if self.styled_faces.borrow().len() >= MAX_STYLED_FACES {
+            return None;
+        }
+        unsafe {
+            let mut face: ft::FT_Face = std::ptr::null_mut();
+            if ft::FT_New_Memory_Face(
+                self.ft_library,
+                bytes.as_ptr(),
+                bytes.len() as ft::FT_Long,
+                index as ft::FT_Long,
+                &mut face,
+            ) != 0
+            {
+                return None;
+            }
+            let dpi = self.dpi.round() as u32;
+            if ft::FT_Set_Char_Size(face, 0, (STYLED_RASTER_PT * 64) as ft::FT_F26Dot6, dpi, dpi)
+                != 0
+            {
+                ft::FT_Done_Face(face);
+                return None;
+            }
+            let em = f32::from((*face).units_per_EM.max(1));
+            let underline = (
+                -f32::from((*face).underline_position) / em,
+                (f32::from((*face).underline_thickness) / em).max(1.0 / 30.0),
+            );
+            let mut faces = self.styled_faces.borrow_mut();
+            faces.push(StyledFace {
+                face,
+                _bytes: bytes,
+                underline,
+            });
+            Some(faces.len() as u8)
+        }
+    }
+
+    /// Draw and measure in styled face `slot` (from [`FontRenderer::styled_face`])
+    /// until told otherwise, `0` for the app's font. A character the face lacks is
+    /// drawn from the app's font. Every caller that sets one sets `0` again.
+    pub fn set_styled(&self, slot: u8) {
+        self.styled.set(slot);
+    }
+
+    /// How many pixels an em is at `scale`: the scale a styled text of `em` pixels
+    /// needs is `em / em_px(1.0)`.
+    pub fn em_px(&self, scale: f32) -> f32 {
+        64.0 * self.dpi / 72.0 * scale
+    }
+
+    /// Where styled face `slot` draws an underline below the baseline and how
+    /// thick, as shares of the em. The app font's for slot `0`.
+    pub fn styled_underline(&self, slot: u8) -> (f32, f32) {
+        let faces = self.styled_faces.borrow();
+        slot.checked_sub(1)
+            .and_then(|i| faces.get(usize::from(i)))
+            .map_or((0.1, 0.05), |f| f.underline)
+    }
+
+    /// Glyph `cp` of styled face `slot`, kept in the same atlas under its own key.
+    /// Its advance is the font's own, unhinted, so a line is as wide as the
+    /// provider measured it. `None` for what the face lacks.
+    fn ensure_styled_glyph(&self, slot: u8, cp: u32) -> Option<GlyphInfo> {
+        let key = cp | (u32::from(slot) << STYLED_SHIFT);
+        if let Some(g) = self.glyphs.borrow().get(&key).copied() {
+            return Some(g);
+        }
+        if self.missing.borrow().contains(&key) {
+            return None;
+        }
+        let face = self
+            .styled_faces
+            .borrow()
+            .get(usize::from(slot) - 1)
+            .map(|f| f.face)?;
+        let (mut px, mut py, mut rh) = (self.pen_x.get(), self.pen_y.get(), self.row_height.get());
+        let result = {
+            let mut data = self.atlas_data.borrow_mut();
+            unsafe {
+                rasterize_glyph(
+                    &[face],
+                    &mut data,
+                    self.atlas_size,
+                    &mut px,
+                    &mut py,
+                    &mut rh,
+                    cp,
+                )
+                .map(|g| styled_metrics(g, (*(*face).glyph).linearHoriAdvance))
+            }
+        };
+        self.pen_x.set(px);
+        self.pen_y.set(py);
+        self.row_height.set(rh);
+        match result {
+            Some(g) => {
+                self.dirty.set(true);
+                self.glyphs.borrow_mut().insert(key, g);
+                Some(g)
+            }
+            None => {
+                self.missing.borrow_mut().insert(key);
+                None
+            }
+        }
     }
 
     /// Horizontal advance of `ch` in atlas pixels, ensuring the glyph exists.
@@ -2226,6 +2495,10 @@ pub(crate) fn fr_from_glyphs(
         faces: Vec::new(),
         bold_face: std::ptr::null_mut(),
         bold: Cell::new(false),
+        italic: Cell::new(false),
+        styled_faces: RefCell::default(),
+        styled_slots: RefCell::default(),
+        styled: Cell::new(0),
         glyphs: RefCell::new(glyphs),
         missing: RefCell::new(std::collections::HashSet::new()),
         line_height,
@@ -2896,6 +3169,130 @@ mod tests {
             for face in faces {
                 ft::FT_Done_Face(face);
             }
+            ft::FT_Done_FreeType(lib);
+        }
+    }
+
+    /// The app's font has no italic, so `<i>` leans its own glyphs: the same
+    /// advance, so nothing wraps differently, and the top further right, which
+    /// makes an upright bar wider.
+    #[test]
+    fn italic_is_the_glyph_slanted() {
+        unsafe {
+            let (lib, faces) = load_test_faces();
+            let atlas_size = 512u32;
+            let mut atlas = vec![0u8; (atlas_size * atlas_size) as usize];
+            let (mut px, mut py, mut rh) = (0i32, 0i32, 0i32);
+            let mut draw = |oblique| {
+                rasterize_glyph_as(
+                    &faces, &mut atlas, atlas_size, &mut px, &mut py, &mut rh, '|' as u32, oblique,
+                )
+                .expect("glyph")
+            };
+            let upright = draw(false);
+            let slanted = draw(true);
+            assert_eq!(slanted.advance, upright.advance);
+            assert!(
+                slanted.size[0] > upright.size[0],
+                "{:?} {:?}",
+                slanted.size,
+                upright.size
+            );
+            for face in faces {
+                ft::FT_Done_Face(face);
+            }
+            ft::FT_Done_FreeType(lib);
+        }
+    }
+
+    /// The atlas is shared and does not grow. After the app's ASCII, regular and
+    /// bold, a page in three styled faces (regular, bold, italic) still fits
+    /// ASCII and the accented letters of the four languages of each.
+    #[test]
+    fn three_styled_faces_fit_beside_the_app_font() {
+        unsafe {
+            let (lib, faces) = load_test_faces();
+            let atlas_size = 1024u32;
+            let mut atlas = vec![0u8; (atlas_size * atlas_size) as usize];
+            let (mut px, mut py, mut rh) = (0i32, 0i32, 0i32);
+            let mut bold: ft::FT_Face = std::ptr::null_mut();
+            assert_eq!(new_memory_face(lib, fonts::PRIMARY_BOLD, &mut bold), 0);
+            assert_eq!(ft::FT_Set_Char_Size(bold, 0, 64 * 64, 96, 96), 0);
+            for face in [&faces[..], &[bold][..]] {
+                for cp in WARMUP_RANGE {
+                    rasterize_glyph(face, &mut atlas, atlas_size, &mut px, &mut py, &mut rh, cp)
+                        .expect("app glyph");
+                }
+            }
+            let mut styled = Vec::new();
+            for bytes in [fonts::PRIMARY, fonts::PRIMARY_BOLD, fonts::FALLBACKS[0]] {
+                let mut face: ft::FT_Face = std::ptr::null_mut();
+                assert_eq!(new_memory_face(lib, bytes, &mut face), 0);
+                let size = (STYLED_RASTER_PT * 64) as ft::FT_F26Dot6;
+                assert_eq!(ft::FT_Set_Char_Size(face, 0, size, 96, 96), 0);
+                styled.push(face);
+            }
+            for &face in &styled {
+                let accents = "àáâäçèéêëîïôöùûüÀÉÈÇßœ€“”‘’–—…•";
+                for cp in (32..127).chain(accents.chars().map(|c| c as u32)) {
+                    let g = rasterize_glyph(
+                        &[face],
+                        &mut atlas,
+                        atlas_size,
+                        &mut px,
+                        &mut py,
+                        &mut rh,
+                        cp,
+                    )
+                    .unwrap_or_else(|| panic!("styled glyph {cp:#x} did not fit"));
+                    let g = styled_metrics(g, (*(*face).glyph).linearHoriAdvance);
+                    assert!(g.advance > 0.0);
+                }
+            }
+            assert!(
+                py + rh < atlas_size as i32 * 15 / 16,
+                "only {} of {atlas_size} rows left",
+                atlas_size as i32 - py - rh
+            );
+            for face in faces.into_iter().chain(styled).chain([bold]) {
+                ft::FT_Done_Face(face);
+            }
+            ft::FT_Done_FreeType(lib);
+        }
+    }
+
+    /// A styled glyph is measured as if at the app font's size, by its own
+    /// unhinted advance: DejaVu Sans Mono's 1233 units of 2048 at 64 points.
+    #[test]
+    fn a_styled_glyph_advances_by_the_fonts_own_width() {
+        unsafe {
+            let mut lib: ft::FT_Library = std::ptr::null_mut();
+            assert_eq!(ft::FT_Init_FreeType(&mut lib), 0);
+            let mut face: ft::FT_Face = std::ptr::null_mut();
+            assert_eq!(new_memory_face(lib, fonts::PRIMARY, &mut face), 0);
+            let size = (STYLED_RASTER_PT * 64) as ft::FT_F26Dot6;
+            assert_eq!(ft::FT_Set_Char_Size(face, 0, size, 96, 96), 0);
+            let mut atlas = vec![0u8; 512 * 512];
+            let (mut px, mut py, mut rh) = (0i32, 0i32, 0i32);
+            let g = rasterize_glyph(
+                &[face],
+                &mut atlas,
+                512,
+                &mut px,
+                &mut py,
+                &mut rh,
+                'm' as u32,
+            )
+            .expect("m");
+            let g = styled_metrics(g, (*(*face).glyph).linearHoriAdvance);
+            let em_px = 64.0 * 96.0 / 72.0;
+            let expected = em_px * sicompass_sdk::fonts::APP_FONT_ADVANCE;
+            assert!(
+                (g.advance - expected).abs() < 0.01,
+                "{} != {expected}",
+                g.advance
+            );
+            ft::FT_Done_Face(face);
             ft::FT_Done_FreeType(lib);
         }
     }

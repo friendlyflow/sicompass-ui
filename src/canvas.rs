@@ -83,11 +83,19 @@ impl Letterbox {
     }
 }
 
+/// The top and height of an underline below baseline `baseline`, for an em of `em`
+/// pixels and the font's underline position and thickness (shares of the em): at
+/// least a pixel thick, so it never vanishes when the page is small.
+pub fn underline_rect(baseline: f32, em: f32, below: f32, thick: f32) -> (f32, f32) {
+    let h = (thick * em).max(1.0);
+    (baseline + below * em - h / 2.0, h)
+}
+
 /// Which of the three queues an op lands in, in the order they are drawn.
 pub fn queue_of(op: &CanvasOp) -> u8 {
     match op {
         CanvasOp::Clear(_) | CanvasOp::Rect { .. } | CanvasOp::Line { .. } => 0,
-        CanvasOp::Text { .. } => 1,
+        CanvasOp::Text { .. } | CanvasOp::StyledText { .. } => 1,
         CanvasOp::Sprite { .. } => 2,
     }
 }
@@ -513,6 +521,54 @@ pub fn draw(app: &mut crate::app_state::AppState, run: &CanvasRun, line_px: f32,
                     glam::Affine2::IDENTITY,
                 );
             }
+            CanvasOp::StyledText {
+                x,
+                y,
+                size,
+                color,
+                ref text,
+                align,
+                ref font,
+                bold,
+                italic,
+                underline,
+            } => {
+                let Some(fr) = app.font_renderer.as_mut() else {
+                    continue;
+                };
+                // `size` is the em and `y` the baseline, measured with the same font
+                // the provider laid the line out in.
+                let slot = fr.styled_face(font, bold, italic);
+                fr.set_styled(slot);
+                let scale = (size * lb.scale / fr.em_px(1.0)).max(0.0001);
+                let width = fr.measure_text_width(text, scale);
+                let (sx, sy) = lb.to_screen(x, y);
+                let start = text_start(sx, width, align);
+                fr.prepare_text_xf(
+                    text,
+                    start,
+                    sy,
+                    scale,
+                    color,
+                    (color & 0xFF) as f32 / 255.0,
+                    glam::Affine2::IDENTITY,
+                );
+                let (below, thick) = fr.styled_underline(slot);
+                fr.set_styled(0);
+                if underline && let Some(rr) = app.rect_renderer.as_mut() {
+                    let em = size * lb.scale;
+                    let (uy, uh) = underline_rect(sy, em, below, thick);
+                    rr.prepare_rectangle_xf(
+                        start,
+                        uy,
+                        width,
+                        uh,
+                        color,
+                        0.0,
+                        glam::Affine2::IDENTITY,
+                    );
+                }
+            }
             CanvasOp::Sprite {
                 id,
                 x,
@@ -665,6 +721,33 @@ mod tests {
         // above the first text, and the second text is above the box in it.
         assert_eq!(layers_for(&[text.clone(), rect, text]), 2);
         assert_eq!(layers_for(&[]), 1);
+    }
+
+    #[test]
+    fn styled_text_is_text_for_the_layers() {
+        let styled = CanvasOp::StyledText {
+            x: 0.0,
+            y: 0.0,
+            size: 1.0,
+            color: 0,
+            text: "a".into(),
+            align: TextAlign::Left,
+            font: "Liberation Serif".into(),
+            bold: true,
+            italic: true,
+            underline: true,
+        };
+        assert_eq!(queue_of(&styled), 1);
+    }
+
+    #[test]
+    fn an_underline_sits_below_the_baseline_and_never_vanishes() {
+        // DejaVu's underline: 0.085 of the em below, 0.044 thick.
+        let (y, h) = underline_rect(100.0, 20.0, 0.085, 0.044);
+        assert!((h - 0.88).abs() > 0.0 && h >= 1.0);
+        assert!(y > 100.0 - h && y + h / 2.0 > 100.0);
+        let (_, big) = underline_rect(100.0, 200.0, 0.085, 0.044);
+        assert!((big - 8.8).abs() < 1e-3);
     }
 
     #[test]

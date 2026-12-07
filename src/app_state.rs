@@ -508,6 +508,9 @@ pub enum FieldRow {
     Command,
     /// Another row of the list, its text put in at the caret.
     Row,
+    /// Something the provider does to the field, such as making the highlighted
+    /// text bold (`Provider::field_actions`): it gives the field back changed.
+    Action,
 }
 
 /// A field being edited, kept aside while Ctrl+: has its list up, with that

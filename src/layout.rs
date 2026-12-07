@@ -42,8 +42,19 @@ pub struct TextRun {
     pub end: usize,
     pub color: Option<u32>,
     pub bold: bool,
+    /// Drawn slanted (`<i>`, `font-style: italic`).
+    pub italic: bool,
+    /// A line under the text of the run (`<u>`, `text-decoration: underline`).
+    pub underline: bool,
     /// Behind the text of the run, with rounded corners: a button.
     pub background: Option<u32>,
+}
+
+/// The top and height of an underline below `baseline`, for text whose em is `em`
+/// pixels: a twelfth of the em below it, at least a pixel thick.
+pub fn underline_rect(baseline: f32, em: f32) -> (f32, f32) {
+    let h = (em * 0.05).max(1.0);
+    (baseline + em * 0.09 - h / 2.0, h)
 }
 
 /// Cut `[from, to)` of a row's text at the runs: each piece, by character, with the
@@ -1051,6 +1062,8 @@ mod tests {
             end,
             color: None,
             bold: true,
+            italic: false,
+            underline: false,
             background: None,
         }
     }

@@ -3162,7 +3162,14 @@ fn update_view(app: &mut AppState) {
                 let runs = style.runs.as_slice();
                 let in_element_target =
                     app.renderer.coordinate == Coordinate::InElement && *is_selected;
-                let by_lines = align != crate::style::TextAlign::Left || !runs.is_empty();
+                // A whole row underlined (`<u>…</u>`) draws by lines too, which is where
+                // the line goes.
+                let underline = style.li.underline;
+                // The prefix is never slanted, only what follows it.
+                let italic = style.li.italic;
+                fr.set_italic(italic);
+                let by_lines =
+                    align != crate::style::TextAlign::Left || !runs.is_empty() || underline;
                 // In element mode the target is lit too, and the row keeps the rest of its
                 // links and buttons looking as they do at rest.
                 if by_lines && (content_positions.is_empty() || in_element_target) {
@@ -3240,6 +3247,7 @@ fn update_view(app: &mut AppState) {
                                 })
                             };
                             fr.set_bold(lit || run.map_or(bold, |run| run.bold));
+                            fr.set_italic(!lit && run.map_or(italic, |run| run.italic));
                             let width = fr.measure_text_width(&piece, row_scale);
                             if let (Some(back), Some(rr)) =
                                 (run.and_then(|r| r.background), app.rect_renderer.as_mut())
@@ -3264,10 +3272,18 @@ fn update_view(app: &mut AppState) {
                                 );
                             }
                             fr.prepare_text_for_rendering(&piece, x, line_y, row_scale, color);
+                            if run.map_or(underline, |run| run.underline)
+                                && let Some(rr) = app.rect_renderer.as_mut()
+                            {
+                                let (uy, uh) =
+                                    crate::layout::underline_rect(line_y, fr.em_px(row_scale));
+                                rr.prepare_rectangle(x, uy, width, uh, color, 0.0);
+                            }
                             x += width;
                         }
                     }
                     fr.set_bold(bold);
+                    fr.set_italic(italic);
                 } else if content_positions.is_empty() {
                     fr.prepare_text_wrapped(
                         content,
@@ -3307,6 +3323,7 @@ fn update_view(app: &mut AppState) {
                     );
                 }
                 fr.set_bold(false);
+                fr.set_italic(false);
             }
         }
     }
@@ -4827,6 +4844,8 @@ fn draw_box_row(
                 let text_opacity = crate::motion::readable_opacity(color, behind, opacity);
                 let top = y + placed.inset[0];
                 let bold = placed.style.bold;
+                let italic = placed.style.italic;
+                let underline = placed.style.underline;
                 for (n, (line, first)) in lines.iter().enumerate() {
                     let baseline = top
                         + ascender * box_scale
@@ -4846,6 +4865,7 @@ fn draw_box_row(
                             )
                         });
                         fr.set_bold(run.map_or(bold, |run| run.bold));
+                        fr.set_italic(run.map_or(italic, |run| run.italic));
                         fr.prepare_text_xf(
                             &piece,
                             at,
@@ -4855,10 +4875,20 @@ fn draw_box_row(
                             text_opacity,
                             xf,
                         );
-                        at += fr.measure_text_width(&piece, *box_scale);
+                        let width = fr.measure_text_width(&piece, *box_scale);
+                        if run.map_or(underline, |run| run.underline)
+                            && let Some(rr) = rr.as_deref_mut()
+                        {
+                            let (uy, uh) =
+                                crate::layout::underline_rect(baseline, fr.em_px(*box_scale));
+                            // The same transform as the text, so it moves with it.
+                            rr.prepare_rectangle_xf(at, uy, width, uh, piece_color, 0.0, xf);
+                        }
+                        at += width;
                     }
                 }
                 fr.set_bold(false);
+                fr.set_italic(false);
             }
             PlacedContent::Media {
                 path,

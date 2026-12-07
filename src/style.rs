@@ -52,6 +52,8 @@ pub const DEFAULT_CSS: &str = "ul { max-width: 120ch }
     h3 { font-size: 1.17em; font-weight: bold }
     header { font-weight: bold }
     b { font-weight: bold }
+    i { font-style: italic }
+    u { text-decoration: underline }
     a, button { font-weight: bold }
     li:focus { outline: 3px solid; outline-offset: 3px }
     img:focus, video:focus { outline: 3px solid }
@@ -172,6 +174,11 @@ pub struct Style {
     /// Relative to the app's font size, so 1.0 is the size everything else is.
     pub font_scale: f32,
     pub bold: bool,
+    /// `font-style: italic`, drawn slanted.
+    pub italic: bool,
+    /// `text-decoration: underline`, inherited as a browser draws it through
+    /// every child.
+    pub underline: bool,
     pub padding: Sides,
     pub margin: Sides,
     pub border_width: Length,
@@ -239,6 +246,8 @@ impl Default for Style {
             background: None,
             font_scale: 1.0,
             bold: false,
+            italic: false,
+            underline: false,
             padding: NO_SIDES,
             margin: NO_SIDES,
             border_width: Length::Px(0.0),
@@ -270,6 +279,8 @@ impl Style {
             color: self.color,
             font_scale: self.font_scale,
             bold: self.bold,
+            italic: self.italic,
+            underline: self.underline,
             text_align: self.text_align,
             ..Style::default()
         }
@@ -540,6 +551,8 @@ enum Declaration {
     Background(u32),
     FontSize(Length),
     Bold(bool),
+    Italic(bool),
+    Underline(bool),
     Padding(Sides),
     Margin(Sides),
     Border(Option<Length>, Option<u32>),
@@ -595,6 +608,8 @@ impl Declaration {
                 }
             }
             Declaration::Bold(b) => style.bold = *b,
+            Declaration::Italic(i) => style.italic = *i,
+            Declaration::Underline(u) => style.underline = *u,
             Declaration::Padding(s) => style.padding = *s,
             Declaration::Margin(s) => style.margin = *s,
             Declaration::Border(width, color) => {
@@ -862,6 +877,14 @@ fn parse_declaration<'i>(
                 Err(_) => parse_keyword(input, &[("bold", true), ("normal", false)])?,
             })
         }
+        "font-style" => Declaration::Italic(parse_keyword(
+            input,
+            &[("italic", true), ("oblique", true), ("normal", false)],
+        )?),
+        "text-decoration" | "text-decoration-line" => Declaration::Underline(parse_keyword(
+            input,
+            &[("underline", true), ("none", false)],
+        )?),
         "padding" => Declaration::Padding(parse_sides(input)?),
         "margin" => Declaration::Margin(parse_sides(input)?),
         "border" => parse_border(input)?,
@@ -1469,7 +1492,11 @@ fn target_runs(
         let style = compute(sheets, &path, env);
         let (start, end) = (target.display_span.start, target.display_span.end);
         let taken = runs.iter().any(|r| r.start < end && start < r.end);
-        let nothing = style.color.is_none() && !style.bold && style.background.is_none();
+        let nothing = style.color.is_none()
+            && !style.bold
+            && !style.italic
+            && !style.underline
+            && style.background.is_none();
         if nothing || end <= start || taken {
             continue;
         }
@@ -1478,19 +1505,31 @@ fn target_runs(
             end,
             color: style.color,
             bold: style.bold,
+            italic: style.italic,
+            underline: style.underline,
             background: style.background,
         });
     }
     runs.sort_by_key(|r| r.start);
 }
 
-/// Where inline elements colour or embolden the row's text. `at` counts the
-/// characters of what the row shows.
+/// What an inline element gives the text inside it.
+#[derive(Clone, Copy)]
+struct Inline {
+    color: Option<u32>,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    background: Option<u32>,
+}
+
+/// Where inline elements colour, embolden, underline or highlight the row's
+/// text. `at` counts the characters of what the row shows.
 fn collect_runs(
     sheets: &[&Stylesheet],
     nodes: &[markup::Node],
     path: &mut Vec<StyleNode>,
-    inherited: Option<(Option<u32>, bool)>,
+    inherited: Option<Inline>,
     env: &StyleEnv,
     at: &mut usize,
     runs: &mut Vec<TextRun>,
@@ -1499,15 +1538,17 @@ fn collect_runs(
         match node {
             markup::Node::Text(text) => {
                 let len = tags::strip_display(text).chars().count();
-                if let Some((color, bold)) = inherited
+                if let Some(inline) = inherited
                     && len > 0
                 {
                     runs.push(TextRun {
                         start: *at,
                         end: *at + len,
-                        color,
-                        bold,
-                        background: None,
+                        color: inline.color,
+                        bold: inline.bold,
+                        italic: inline.italic,
+                        underline: inline.underline,
+                        background: inline.background,
                     });
                 }
                 *at += len;
@@ -1521,7 +1562,11 @@ fn collect_runs(
                 let shown = markup::plain_nodes(std::slice::from_ref(node));
                 let len = tags::strip_display(&shown).chars().count();
                 if element.tag == "a"
-                    && (style.color.is_some() || style.bold || style.background.is_some())
+                    && (style.color.is_some()
+                        || style.bold
+                        || style.italic
+                        || style.underline
+                        || style.background.is_some())
                     && len > 0
                 {
                     runs.push(TextRun {
@@ -1529,6 +1574,8 @@ fn collect_runs(
                         end: *at + len,
                         color: style.color,
                         bold: style.bold,
+                        italic: style.italic,
+                        underline: style.underline,
                         background: style.background,
                     });
                 }
@@ -1537,11 +1584,19 @@ fn collect_runs(
             markup::Node::Element(element) => {
                 path.push(node_of(element));
                 let style = compute(sheets, path, env);
+                // A background is not inherited, but the text inside sits on it.
+                let background = style.background.or(inherited.and_then(|i| i.background));
                 collect_runs(
                     sheets,
                     &element.children,
                     path,
-                    Some((style.color, style.bold)),
+                    Some(Inline {
+                        color: style.color,
+                        bold: style.bold,
+                        italic: style.italic,
+                        underline: style.underline,
+                        background,
+                    }),
                     env,
                     at,
                     runs,
@@ -2582,6 +2637,78 @@ mod tests {
         );
         assert_eq!((style.runs[1].start, style.runs[1].end), (8, 13));
         assert_eq!(style.runs[1].color, Some(0xEE8800FF));
+    }
+
+    #[test]
+    fn u_underlines_its_run_and_i_slants_its_own() {
+        let sheets = Sheets::default();
+        let row = "a <u>b <b>c</b></u> <i>d</i>";
+        let style = sheets.row_style(Some(row), false, &StyleEnv::default());
+        let found: Vec<_> = style
+            .runs
+            .iter()
+            .filter(|r| r.bold || r.italic || r.underline)
+            .map(|r| (r.start, r.end, r.bold, r.italic, r.underline))
+            .collect();
+        // `c` is underlined through its `<b>`, as a browser draws it.
+        assert_eq!(
+            found,
+            [
+                (2, 4, false, false, true),
+                (4, 5, true, false, true),
+                (6, 7, false, true, false),
+            ]
+        );
+        assert_eq!(tags::strip_display(&markup::plain(row)), "a b c d");
+    }
+
+    #[test]
+    fn text_decoration_none_takes_the_underline_off() {
+        let sheets = sheets_with(".plain { text-decoration: none }");
+        let row = r#"x <u>a<span class="plain">b</span></u>"#;
+        let style = sheets.row_style(Some(row), false, &StyleEnv::default());
+        let found: Vec<_> = style.runs.iter().map(|r| (r.start, r.underline)).collect();
+        assert_eq!(found, [(2, true), (3, false)]);
+    }
+
+    /// A paragraph whose text is a field: the block around the `<input>` gives the
+    /// row its size, and the markup typed inside it is drawn as markup.
+    #[test]
+    fn markup_inside_a_field_is_styled() {
+        let sheets = Sheets::default();
+        let row = "<h1><input>Hi <b>x</b></input></h1>";
+        let style = sheets.row_style(Some(row), false, &StyleEnv::default());
+        assert!((style.li.font_scale - 2.0).abs() < 1e-6);
+        let bold: Vec<_> = style
+            .runs
+            .iter()
+            .filter(|r| r.bold)
+            .map(|r| (r.start, r.end))
+            .collect();
+        assert!(bold.contains(&(3, 4)), "{:?}", style.runs);
+    }
+
+    /// The word processor's spans: a colour, and a highlight behind the text.
+    #[test]
+    fn a_span_class_inside_a_field_colours_and_highlights_its_text() {
+        let sheets = sheets_with(
+            "span.green { color: #2e7d32; } \
+             span.highlight { background: #fff176; color: #000000; }",
+        );
+        let row = r#"<p><input><src=8>a <span class="green">bc</span> <span class="highlight">d</span></input></p>"#;
+        let style = sheets.row_style(Some(row), false, &StyleEnv::default());
+        let found: Vec<_> = style
+            .runs
+            .iter()
+            .map(|r| (r.start, r.end, r.color, r.background))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (2, 4, Some(0x2E7D32FF), None),
+                (5, 6, Some(0x000000FF), Some(0xFFF176FF)),
+            ]
+        );
     }
 
     /// The older tags inside take up what they show, which is what the row's label is.

@@ -1808,12 +1808,22 @@ pub fn handle_ctrl_colon_insert(r: &mut AppRenderer) {
         kinds.push(kind);
     };
 
+    // A label is a prefix and its text: what a provider names is the text, so
+    // its first word does not stand in the prefix column. An action is done
+    // by Enter, like a command, so it is a button.
+    for action in crate::provider::field_actions(r, &field_context(r)) {
+        push(
+            format!("-b {}", action.label),
+            action.data,
+            FieldRow::Action,
+        );
+    }
     let completions = crate::provider::completions(r);
     for w in completions.words {
-        push(w.label, w.data, FieldRow::Word);
+        push(format!("- {}", w.label), w.data, FieldRow::Word);
     }
     for l in completions.lines {
-        push(l.label, l.data, FieldRow::Line);
+        push(format!("- {}", l.label), l.data, FieldRow::Line);
     }
     if field_has_command_palette(r) {
         for cmd in crate::provider::get_commands(r) {
@@ -1834,7 +1844,12 @@ pub fn handle_ctrl_colon_insert(r: &mut AppRenderer) {
                     };
                     let text = if sicompass_sdk::tags::has_input(key) {
                         let raw = sicompass_sdk::tags::extract_input(key).unwrap_or_default();
-                        value_of_row(r, &raw)
+                        if r.sheets.markup_here() {
+                            // As the field would show it, with no tags.
+                            sicompass_sdk::markup::field_text(&raw)
+                        } else {
+                            value_of_row(r, &raw)
+                        }
                     } else {
                         sicompass_sdk::tags::strip_display(key)
                     };
@@ -1888,6 +1903,29 @@ pub fn handle_ctrl_colon_insert(r: &mut AppRenderer) {
     r.speak_mode_change(ctx);
     r.caret.reset(sdl_ticks());
     r.needs_redraw = true;
+}
+
+/// The field being edited, as a provider is shown it: its text, caret and
+/// selection.
+fn field_context(r: &AppRenderer) -> sicompass_sdk::input::FieldContext {
+    // The row as the provider sent it: once something is typed the live row is
+    // rebuilt from the field and has lost what the provider put in it (`<src=N>`).
+    let original = r.insert_session.as_ref().map(|s| &s.original_element);
+    let live = sicompass_sdk::ffon::get_ffon_at_id(&r.ffon, &r.current_id)
+        .and_then(|level| level.get(r.current_id.last().unwrap_or(0)));
+    let row = original
+        .or(live)
+        .map(|el| match el {
+            FfonElement::Str(s) => s.clone(),
+            FfonElement::Obj(o) => o.key.clone(),
+        })
+        .unwrap_or_default();
+    sicompass_sdk::input::FieldContext {
+        text: r.input_buffer.clone(),
+        caret: r.cursor_position.min(r.input_buffer.len()),
+        anchor: r.selection_anchor.map(|a| a.min(r.input_buffer.len())),
+        row,
+    }
 }
 
 /// True where the field layer lists the provider's commands: where `:` in
@@ -1953,7 +1991,9 @@ pub fn handle_escape_field(r: &mut AppRenderer) {
 ///   it, as Tab completes in second command mode,
 /// - a line takes the place of the field's whole text,
 /// - a row of the list goes in at the caret, in place of a selection,
-/// - a command saves the field, as Enter in Insert does, then runs on its row.
+/// - a command saves the field, as Enter in Insert does, then runs on its row,
+/// - an action of the provider changes the field (the highlighted text made
+///   bold), which stays in Insert with the caret and selection it gives.
 ///
 /// Every fill is one more edit of the field, so Ctrl+Z takes it back.
 pub fn handle_enter_field(r: &mut AppRenderer) {
@@ -1984,6 +2024,25 @@ pub fn handle_enter_field(r: &mut AppRenderer) {
             let pos = r.cursor_position.min(r.input_buffer.len());
             r.input_buffer.insert_str(pos, &text);
             r.cursor_position = pos + text.len();
+        }
+        FieldRow::Action => {
+            let field = field_context(r);
+            if let Some(edited) = crate::provider::apply_field_action(r, &text, &field) {
+                let len = edited.text.len();
+                let boundary = |pos: usize, text: &str| {
+                    let mut pos = pos.min(len);
+                    while !text.is_char_boundary(pos) {
+                        pos -= 1;
+                    }
+                    pos
+                };
+                r.cursor_position = boundary(edited.caret, &edited.text);
+                r.selection_anchor = edited
+                    .anchor
+                    .map(|a| boundary(a, &edited.text))
+                    .filter(|&a| a != r.cursor_position);
+                r.input_buffer = edited.text;
+            }
         }
         FieldRow::Command => {
             handle_enter_insert(r);
@@ -6061,7 +6120,13 @@ fn populate_input_buffer(r: &mut AppRenderer) {
     if let Some(content) = extracted {
         r.input_is_password = is_password;
         // Strip internal annotations (<src=N>, <srcins=N>) so the user edits clean text.
-        r.input_buffer = tags::strip_display(&content);
+        // In a list of markup the tags go too: a field is edited as the text it shows,
+        // and the provider puts its markup back round what comes back.
+        r.input_buffer = if r.sheets.markup_here() {
+            sicompass_sdk::markup::field_text(&content)
+        } else {
+            tags::strip_display(&content)
+        };
 
         // Extract prefix (text before the opening tag) and suffix (text after closing tag)
         if let Some(open_pos) = element_key.find(open_tag) {
@@ -16085,17 +16150,29 @@ mod field_tests {
     struct Notes {
         ran: Arc<Mutex<Vec<String>>>,
         saved: Arc<Mutex<Vec<String>>>,
+        /// Offer "bold" for a selection, as a word processor does.
+        actions: bool,
+        /// Send markup, the field holding some, as a word processor does.
+        markup: bool,
     }
     impl Provider for Notes {
         fn name(&self) -> &str {
             "notes"
         }
         fn fetch(&mut self) -> Vec<FfonElement> {
+            let field = if self.markup {
+                "<p><input><src=3>hello <b>wor</b></input></p>"
+            } else {
+                "<input>hello wor</input>"
+            };
             vec![
                 FfonElement::new_str("alpha line"),
-                FfonElement::new_str("<input>hello wor</input>"),
+                FfonElement::new_str(field),
                 FfonElement::new_str("beta line"),
             ]
+        }
+        fn markup(&self) -> bool {
+            self.markup
         }
         fn commit_edit(&mut self, _old: &str, new: &str) -> bool {
             self.saved.lock().unwrap().push(new.to_owned());
@@ -16113,6 +16190,34 @@ mod field_tests {
         ) -> Option<FfonElement> {
             self.ran.lock().unwrap().push(cmd.to_owned());
             None
+        }
+        fn field_actions(&mut self, field: &sicompass_sdk::input::FieldContext) -> Vec<ListItem> {
+            if !self.actions || field.selection().is_none() {
+                return Vec::new();
+            }
+            vec![ListItem {
+                label: "bold".to_owned(),
+                data: "b".to_owned(),
+            }]
+        }
+        fn apply_field_action(
+            &mut self,
+            data: &str,
+            field: &sicompass_sdk::input::FieldContext,
+        ) -> Option<sicompass_sdk::input::Edited> {
+            let (from, to) = field.selection()?;
+            let open = format!("<{data}>");
+            let text = format!(
+                "{}{open}{}</{data}>{}",
+                &field.text[..from],
+                &field.text[from..to],
+                &field.text[to..]
+            );
+            Some(sicompass_sdk::input::Edited {
+                text,
+                caret: to + open.len(),
+                anchor: Some(from + open.len()),
+            })
         }
         fn completions(&mut self) -> Completions {
             Completions {
@@ -16136,11 +16241,27 @@ mod field_tests {
 
     /// Editing the input, caret at the end of `hello wor`.
     fn editing() -> Fixture {
+        editing_with(false)
+    }
+
+    /// Editing the input in a provider that can make a selection bold.
+    fn editing_with(actions: bool) -> Fixture {
+        editing_as(actions, false)
+    }
+
+    /// Editing a field that holds `hello <b>wor</b>`, in a list of markup.
+    fn editing_markup() -> Fixture {
+        editing_as(true, true)
+    }
+
+    fn editing_as(actions: bool, markup: bool) -> Fixture {
         let ran = Arc::new(Mutex::new(Vec::new()));
         let saved = Arc::new(Mutex::new(Vec::new()));
         let mut prov = Notes {
             ran: ran.clone(),
             saved: saved.clone(),
+            actions,
+            markup,
         };
         let mut root = FfonElement::new_obj("notes");
         for child in prov.fetch() {
@@ -16227,8 +16348,10 @@ mod field_tests {
         assert_eq!(f.r.current_command, CommandPhase::Field);
         let l = labels(&f.r);
         assert_eq!(l.len(), 5, "{l:?}");
-        assert_eq!(l[0], "world");
-        assert_eq!(l[1], "a whole line");
+        // The provider's label is the text after the prefix, so a line's
+        // first word is not drawn in the prefix column.
+        assert_eq!(l[0], "- world");
+        assert_eq!(l[1], "- a whole line");
         assert!(l[2].contains("sort"), "{l:?}");
         assert!(
             l[3].contains("alpha line") && l[4].contains("beta line"),
@@ -16243,6 +16366,79 @@ mod field_tests {
         assert_eq!(f.r.cursor_position, 3);
         assert_eq!(f.r.selection_anchor, Some(1));
         assert!(f.r.field_stash.is_none());
+    }
+
+    #[test]
+    fn the_providers_actions_on_a_selection_come_first() {
+        let mut f = editing_with(true);
+        f.r.cursor_position = 5;
+        f.r.selection_anchor = Some(0);
+        key(&mut f.r, Keycode::Colon, Mod::LCTRLMOD);
+        let l = labels(&f.r);
+        assert_eq!(l.len(), 6, "{l:?}");
+        assert_eq!(l[0], "-b bold", "an action is a button");
+        assert_eq!(l[1], "- world");
+    }
+
+    #[test]
+    fn the_provider_is_shown_the_row_the_field_is_in() {
+        let mut f = editing_with(true);
+        assert_eq!(field_context(&f.r).row, "<input>hello wor</input>");
+        f.r.cursor_position = 5;
+        f.r.selection_anchor = Some(0);
+        assert_eq!(field_context(&f.r).selection(), Some((0, 5)));
+    }
+
+    /// Once something is typed the live row is rebuilt from the field, and its
+    /// `<src=N>` is gone. The provider is still shown the row it sent.
+    #[test]
+    fn the_row_shown_is_the_one_sent_even_after_typing() {
+        let mut f = editing_markup();
+        handle_input(&mut f.r, "ld");
+        assert_eq!(
+            field_context(&f.r).row,
+            "<p><input><src=3>hello <b>wor</b></input></p>"
+        );
+    }
+
+    /// No one meets a `<b>` while typing: the field is its text, and the
+    /// provider is told the text, to put its markup back round.
+    #[test]
+    fn a_field_of_markup_is_edited_as_its_text() {
+        let mut f = editing_markup();
+        handle_input(&mut f.r, "ld");
+        let live = f.r.ffon[0].as_obj().unwrap().children[1].clone();
+        assert_eq!(
+            live.as_str(),
+            Some("<p><input>hello world</input></p>"),
+            "the row shows what is typed, and no tags"
+        );
+        handle_enter_insert(&mut f.r);
+        assert_eq!(f.saved.lock().unwrap().as_slice(), ["hello world"]);
+    }
+
+    #[test]
+    fn no_selection_no_action() {
+        let mut f = editing_with(true);
+        key(&mut f.r, Keycode::Colon, Mod::LCTRLMOD);
+        assert_eq!(labels(&f.r)[0], "- world");
+    }
+
+    #[test]
+    fn enter_on_an_action_changes_the_field_and_stays_in_insert() {
+        let mut f = editing_with(true);
+        f.r.cursor_position = 5;
+        f.r.selection_anchor = Some(0);
+        key(&mut f.r, Keycode::Colon, Mod::LCTRLMOD);
+        pick(&mut f.r, "bold");
+        key(&mut f.r, Keycode::Return, Mod::empty());
+        assert_eq!(f.r.coordinate, Coordinate::Insert);
+        assert_eq!(f.r.input_buffer, "<b>hello</b> wor");
+        // The same word is still selected, inside the tags.
+        assert_eq!(f.r.selection_anchor, Some(3));
+        assert_eq!(f.r.cursor_position, 8);
+        assert!(f.saved.lock().unwrap().is_empty(), "nothing saved yet");
+        assert!(f.ran.lock().unwrap().is_empty());
     }
 
     #[test]
