@@ -1,12 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.2.11
 
-Needs the next sicompass-sdk (`input::indent`, `input::unindent`, `input::backspace_from`).
+Needs sicompass-sdk 0.9.20 (plugin protocol 1.8).
 
 - Tab in insert mode puts in four spaces, in every field. With several lines selected it indents each of them. Shift+Tab takes up to four spaces, or one tab character, off the line or the selected lines, and Backspace in the spaces that start a line goes back to the previous multiple of four. A password field takes no Tab. Tab used to open a search of the list here, a leftover from before search moved to f.
 - Ctrl+: in insert mode opens one list to search from the field you are typing in. It lists what the program completes a line with (Claude's skills and earlier prompts, the terminal's programs and earlier commands), the program's commands where `:` has a palette of them, and the other lines of the list. Enter puts a word in place of the word at the caret, a line in place of the text, a list line in at the caret, or saves the field and runs a command. Escape gives the field back as it was. `completions()` is asked of every provider for it, not only one with a prompt.
 - The beginner's manual has two more lines, for Tab and for Ctrl+: in insert mode.
+- Ctrl+: in insert mode lists first what the program can do with the text you highlighted (`field_actions`), such as the word processor's bold. Enter changes the field and you keep typing.
+- In a list of formatted rows, insert mode shows the text only, never the tags. The program merges what you typed into its own markup.
+- A plugin's canvas can draw text in the computer's own fonts, bold, italic and underlined (`CanvasOp::StyledText`).
+- `i` slants its text in a list, and CSS `font-style` works. A span's background and colour show inside an input.
+- The rows Ctrl+: lists keep their first word, which used to be taken for the row's marks.
+- Enter picks a radio choice and ticks a checkbox in an editor again. Since 0.2.10 Enter did nothing anywhere in an editor.
 
 ## 0.2.10
 
