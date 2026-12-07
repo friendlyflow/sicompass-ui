@@ -53,7 +53,9 @@ hint-enter-go-to-match = Enter  Ga naar match
 
 hint-f-search = F      Zoeken
 hint-tab-manual = Tab    Handleiding
-hint-tab-next-field = Tab    Volgend veld
+hint-tab-indent = Tab    Inspringen
+hint-shift-tab-unindent = Shift+Tab Uitspringen
+hint-ctrl-command = Ctrl+:  Commando
 
 hint-bspc-backspace = Bspc   Backspace
 hint-del-delete = Del    Verwijder
@@ -126,6 +128,10 @@ mode-confirm-close-tab = bevestigingsmodus tabblad sluiten
 # Screen-reader announcements
 speak-tab-change = tabblad { $idx }/{ $total }: { $label }
 speak-language-change = Taal gewijzigd
+speak-indent = Ingesprongen
+speak-unindent = Uitgesprongen
+speak-no-indent = Geen inspringing om weg te halen
+speak-nothing-to-pick = Hier is niets om uit te kiezen
 
 # Bevestiging tabblad sluiten
 confirm-close-tab-prompt = Tabblad "{ $name }" sluiten? Dit kan niet ongedaan worden gemaakt.
@@ -217,14 +223,16 @@ manual-13 = Een regel kan meerdere links, knoppen, afbeeldingen of video's bevat
 manual-14 = p is een afbeelding. Druk op Enter om ze groot te zien, en op Escape om terug te komen. v is een video. Druk op Enter om af te spelen, en nogmaals op Enter om te pauzeren.
 manual-15 = Nu de modi. Een modus is wat de toetsen op dit moment doen, en de kop bovenaan zegt in welke je zit. Meestal zit je in de algemene modus, waar je rondgaat en op Enter drukt.
 manual-16 = Invoegmodus: je komt erin met i of a op een invoer. Je typt, Enter bewaart de tekst en Escape gaat terug naar de algemene modus. Ctrl+Links en Ctrl+Rechts gaan een woord per keer, en Ctrl+Backspace wist een woord.
-manual-17 = Zoekmodus: druk op f in de algemene modus en typ om de lijst te verkleinen. Enter gaat naar de treffer en Escape annuleert. Ctrl+F zoekt alles onder je, en zegt wanneer een lange zoekopdracht klaar is.
-manual-18 = Commandomodus: druk op de dubbele punt voor de commando's van de regel waar je op staat, zoals openen met. In de terminal en Claude start het een sessie, en een tweede dubbele punt laat je een regel schrijven. Tab vult hem aan, en Enter zet hem in de invoer.
-manual-19 = Scrolmodus: druk op s om een lange lijst als een pagina te lezen. PgUp, PgDn, Home en End gaan erdoor, en Escape verlaat de modus.
-manual-20 = In-elementmodus: druk op Rechts op een regel met meerdere links, knoppen, afbeeldingen of video's. De pijltjestoetsen gaan ertussen, Home en End naar het begin en het einde van een rij, en Ctrl+Home en Ctrl+End naar de eerste en de laatste. Op een regel met een pijl naar rechts gaat Rechts op de laatste erin.
-manual-21 = Metamodus: druk op m om elke toets te zien die werkt op de regel waar je op staat, en typ om ze te beperken. Tijdlijnmodus: druk op z om te zien wat je deed. Ctrl+Z maakt ongedaan en Ctrl+Shift+Z herhaalt.
-manual-22 = De beginnershandleidingmodus is deze lijst. Escape brengt je altijd terug naar de algemene modus, en Tab opent de handleiding weer.
-manual-23 = De tabbladwisselaarmodus houdt meerdere plekken tegelijk open. Druk op t om de wisselaar te openen en kies er een met Enter, of druk op Ctrl+T om een nieuwe plek te openen.
-manual-24 = Ctrl+C kopieert de regel waar je op staat, Ctrl+Shift+C kopieert een link of een waarde, en Ctrl+V plakt. Ctrl+W zegt waar je bent.
-manual-25 = Muis: een klik gebruikt een regel meteen, zoals Enter of Rechts dat zou doen. Een klik op de regel boven de lijst gaat terug, en een rechtermuisklik of een klik naast de lijst is Escape. Een aanraakscherm werkt op dezelfde manier, en de tutorial legt beide uit.
-manual-26 = Een schermlezer leest elke regel waar je op terechtkomt. Ben je verdwaald, druk dan op Escape, of twee keer op Home om opnieuw bovenaan te beginnen.
-manual-27 = Open daarna de tutorial in de lijst met programma's. Daar kun je elk element uit deze handleiding uitproberen. Het instellingenprogramma wijzigt de lettergrootte en de kleuren.
+manual-17 = Tab in de invoegmodus zet vier spaties, en Shift+Tab of Backspace haalt ze weer weg. Met meerdere regels geselecteerd verschuiven Tab en Shift+Tab ze allemaal. Sicompass zegt ingesprongen of uitgesprongen.
+manual-18 = Zoekmodus: druk op f in de algemene modus en typ om de lijst te verkleinen. Enter gaat naar de treffer en Escape annuleert. Ctrl+F zoekt alles onder je, en zegt wanneer een lange zoekopdracht klaar is.
+manual-19 = Commandomodus: druk op de dubbele punt voor de commando's van de regel waar je op staat, zoals openen met. In de terminal en Claude start het een sessie, en een tweede dubbele punt laat je een regel schrijven. Tab vult hem aan, en Enter zet hem in de invoer.
+manual-20 = Ctrl+dubbele punt in de invoegmodus opent een lijst om in te zoeken terwijl je typt: wat het programma kan aanvullen, zijn commando's en de andere regels rondom je. Enter zet wat je kiest in de invoer, of voert het commando uit, en Escape gaat terug naar je tekst.
+manual-21 = Scrolmodus: druk op s om een lange lijst als een pagina te lezen. PgUp, PgDn, Home en End gaan erdoor, en Escape verlaat de modus.
+manual-22 = In-elementmodus: druk op Rechts op een regel met meerdere links, knoppen, afbeeldingen of video's. De pijltjestoetsen gaan ertussen, Home en End naar het begin en het einde van een rij, en Ctrl+Home en Ctrl+End naar de eerste en de laatste. Op een regel met een pijl naar rechts gaat Rechts op de laatste erin.
+manual-23 = Metamodus: druk op m om elke toets te zien die werkt op de regel waar je op staat, en typ om ze te beperken. Tijdlijnmodus: druk op z om te zien wat je deed. Ctrl+Z maakt ongedaan en Ctrl+Shift+Z herhaalt.
+manual-24 = De beginnershandleidingmodus is deze lijst. Escape brengt je altijd terug naar de algemene modus, en Tab opent de handleiding weer.
+manual-25 = De tabbladwisselaarmodus houdt meerdere plekken tegelijk open. Druk op t om de wisselaar te openen en kies er een met Enter, of druk op Ctrl+T om een nieuwe plek te openen.
+manual-26 = Ctrl+C kopieert de regel waar je op staat, Ctrl+Shift+C kopieert een link of een waarde, en Ctrl+V plakt. Ctrl+W zegt waar je bent.
+manual-27 = Muis: een klik gebruikt een regel meteen, zoals Enter of Rechts dat zou doen. Een klik op de regel boven de lijst gaat terug, en een rechtermuisklik of een klik naast de lijst is Escape. Een aanraakscherm werkt op dezelfde manier, en de tutorial legt beide uit.
+manual-28 = Een schermlezer leest elke regel waar je op terechtkomt. Ben je verdwaald, druk dan op Escape, of twee keer op Home om opnieuw bovenaan te beginnen.
+manual-29 = Open daarna de tutorial in de lijst met programma's. Daar kun je elk element uit deze handleiding uitproberen. Het instellingenprogramma wijzigt de lettergrootte en de kleuren.

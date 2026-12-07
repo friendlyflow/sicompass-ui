@@ -138,7 +138,7 @@ impl From<ash::LoadingError> for SiError {
 
 /// Where the beginner's manual (Tab, [`Coordinate::Manual`]) takes its lines: the
 /// Fluent keys `<prefix>-01` to `<prefix>-<lines>`, read in that order. The
-/// default is the application's own manual, `manual-01` to `manual-26` in this
+/// default is the application's own manual, `manual-01` to `manual-29` in this
 /// crate's locale files. An embedder with its own manual registers its keys in
 /// every language it offers and sets [`AppRenderer::manual`]. The rules the
 /// lines are written to are in `docs/manual-guidelines.md`.
@@ -484,6 +484,9 @@ pub enum History {
 ///   terminal and claude, under `Coordinate::SecondCommand`). The buffer is the
 ///   line, the rows are [`AppRenderer::compose`], Tab completes and Enter puts
 ///   the line in the prompt.
+/// `Field` → the list Ctrl+: opens from a field in Insert: completions, commands
+///   and the field's sibling rows, searched by the buffer. The field waits in
+///   [`AppRenderer::field_stash`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CommandPhase {
     #[default]
@@ -491,6 +494,35 @@ pub enum CommandPhase {
     Provider,
     Controls,
     Compose,
+    Field,
+}
+
+/// What a row of the Ctrl+: field list does on Enter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldRow {
+    /// Goes in place of the word at the field's caret.
+    Word,
+    /// Takes the place of the field's whole text.
+    Line,
+    /// A command of the provider, run on the field's row once it is saved.
+    Command,
+    /// Another row of the list, its text put in at the caret.
+    Row,
+}
+
+/// A field being edited, kept aside while Ctrl+: has its list up, with that
+/// list's rows and what each does.
+#[derive(Debug, Clone)]
+pub struct FieldStash {
+    pub input_buffer: String,
+    pub cursor_position: usize,
+    pub selection_anchor: Option<usize>,
+    pub current_id: IdArray,
+    pub list_index: usize,
+    pub scroll_offset: i32,
+    pub previous_coordinate: Coordinate,
+    pub rows: Vec<RenderListItem>,
+    pub kinds: Vec<FieldRow>,
 }
 
 /// A window-management action requested from the keyboard (`c` controls palette)
@@ -963,6 +995,9 @@ pub struct AppRenderer {
     /// [`CommandPhase::Compose`]): asked of the provider once as the mode
     /// opens, empty the rest of the time.
     pub compose: sicompass_sdk::provider::Completions,
+    /// The field Ctrl+: was pressed in, kept aside while its list is up (see
+    /// [`CommandPhase::Field`]). `None` the rest of the time.
+    pub field_stash: Option<FieldStash>,
 
     // ---- Palette -----------------------------------------------------------
     pub palette_theme: PaletteTheme,
@@ -1328,6 +1363,7 @@ impl AppRenderer {
             insert_goal: None,
             insert_session: None,
             compose: sicompass_sdk::provider::Completions::default(),
+            field_stash: None,
             scroll_offset: 0,
             text_scroll_offset: 0,
             text_scroll_total_height: 0,

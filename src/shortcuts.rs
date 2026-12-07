@@ -1533,16 +1533,51 @@ pub static SHORTCUTS: &[Shortcut] = &[
         is_available: in_compose,
         handle: handlers::handle_tab_compose,
     },
-    // Insert Tab
+    // Insert: Tab is four spaces, or the selected lines indented, in every
+    // field. Shift+Tab takes an indent off.
     Shortcut {
         key: Keycode::Tab,
         key2: None,
         ctrl: false,
         shift: false,
         modes: &[Coordinate::Insert],
-        label: "Tab    Next field",
+        label: "Tab    Indent",
         is_available: always,
-        handle: handlers::handle_tab,
+        handle: handlers::handle_tab_insert,
+    },
+    Shortcut {
+        key: Keycode::Tab,
+        key2: None,
+        ctrl: false,
+        shift: true,
+        modes: &[Coordinate::Insert],
+        label: "Shift+Tab Unindent",
+        is_available: always,
+        handle: handlers::handle_shift_tab_insert,
+    },
+    // Insert: Ctrl+: searches one list from the field, its completions, the
+    // commands and the rows around it, and Enter fills the field or runs the
+    // command. `:` is Shift+`;` on some layouts and a key of its own on others
+    // (AZERTY), so two rows, as for `:` itself.
+    Shortcut {
+        key: Keycode::Semicolon,
+        key2: None,
+        ctrl: true,
+        shift: true,
+        modes: &[Coordinate::Insert],
+        label: "Ctrl+:  Command",
+        is_available: always,
+        handle: handlers::handle_ctrl_colon_insert,
+    },
+    Shortcut {
+        key: Keycode::Colon,
+        key2: None,
+        ctrl: true,
+        shift: false,
+        modes: &[Coordinate::Insert],
+        label: "Ctrl+:  Command",
+        is_available: always,
+        handle: handlers::handle_ctrl_colon_insert,
     },
     // ---- Words (Ctrl+Left/Right, Ctrl+Backspace/Delete) --------------------
     // In every text there is: a field, a search query, a colon prompt, the

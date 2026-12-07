@@ -53,7 +53,9 @@ hint-enter-go-to-match = Enter  Zum Treffer
 
 hint-f-search = F      Suchen
 hint-tab-manual = Tab    Handbuch
-hint-tab-next-field = Tab    Nächstes Feld
+hint-tab-indent = Tab    Einrücken
+hint-shift-tab-unindent = Shift+Tab Ausrücken
+hint-ctrl-command = Ctrl+:  Befehl
 
 hint-bspc-backspace = Bspc   Rücktaste
 hint-del-delete = Del    Löschen
@@ -126,6 +128,10 @@ mode-confirm-close-tab = Bestätigungsmodus Reiter schließen
 # Screen-reader announcements
 speak-tab-change = Reiter { $idx }/{ $total }: { $label }
 speak-language-change = Sprache geändert
+speak-indent = Eingerückt
+speak-unindent = Ausgerückt
+speak-no-indent = Keine Einrückung zum Entfernen
+speak-nothing-to-pick = Hier gibt es nichts zur Auswahl
 
 # Bestätigung Reiter schließen
 confirm-close-tab-prompt = Reiter „{ $name }“ schließen? Dies kann nicht rückgängig gemacht werden.
@@ -217,14 +223,16 @@ manual-13 = Eine Zeile kann mehrere Links, Schaltflächen, Bilder oder Videos en
 manual-14 = p ist ein Bild. Drücke Enter, um es groß zu sehen, und Escape, um zurückzukommen. v ist ein Video. Drücke Enter zum Abspielen und noch einmal Enter zum Pausieren.
 manual-15 = Nun die Modi. Ein Modus ist das, was die Tasten im Moment tun, und die Kopfzeile oben sagt, in welchem du bist. Meistens bist du im allgemeinen Modus, in dem du dich bewegst und Enter drückst.
 manual-16 = Einfügemodus: Du kommst mit i oder a auf einer Eingabe hinein. Du tippst, Enter behält den Text, und Escape geht zurück zum allgemeinen Modus. Strg+Links und Strg+Rechts gehen ein Wort weit, und Strg+Rücktaste löscht ein Wort.
-manual-17 = Suchmodus: Drücke f im allgemeinen Modus und tippe, um die Liste einzugrenzen. Enter geht zum Treffer und Escape bricht ab. Strg+F sucht alles unter dir und sagt, wann eine lange Suche fertig ist.
-manual-18 = Befehlsmodus: Drücke den Doppelpunkt für die Befehle der Zeile, auf der du bist, zum Beispiel öffnen mit. Im Terminal und in Claude startet er eine Sitzung, und ein zweiter Doppelpunkt lässt dich eine Zeile schreiben. Tab vervollständigt sie, und Enter setzt sie in die Eingabe.
-manual-19 = Scroll-Modus: Drücke s, um eine lange Liste als eine Seite zu lesen. Bild hoch, Bild runter, Pos1 und Ende gehen hindurch, und Escape verlässt ihn.
-manual-20 = Im-Element-Modus: Drücke Rechts auf einer Zeile mit mehreren Links, Schaltflächen, Bildern oder Videos. Die Pfeiltasten wechseln zwischen ihnen, Pos1 und Ende gehen zum Anfang und Ende einer Reihe, und Strg+Pos1 und Strg+Ende zum ersten und letzten. Auf einer Zeile mit einem Pfeil nach rechts geht Rechts beim letzten in die Zeile hinein.
-manual-21 = Meta-Modus: Drücke m, um jede Taste zu sehen, die auf der aktuellen Zeile funktioniert, und tippe, um sie einzugrenzen. Verlaufsmodus: Drücke z, um zu sehen, was du getan hast. Strg+Z macht rückgängig und Strg+Umschalt+Z stellt wieder her.
-manual-22 = Der Anfängerhandbuchmodus ist diese Liste. Escape bringt dich immer zurück zum allgemeinen Modus, und Tab öffnet das Handbuch wieder.
-manual-23 = Der Reiterwechsel-Modus hält mehrere Orte gleichzeitig offen. Drücke t, um den Wechsler zu öffnen und mit Enter einen zu wählen, oder Strg+T, um einen neuen Ort zu öffnen.
-manual-24 = Strg+C kopiert die aktuelle Zeile, Strg+Umschalt+C kopiert einen Link oder einen Wert, und Strg+V fügt ein. Strg+W sagt dir, wo du bist.
-manual-25 = Maus: Ein Klick benutzt eine Zeile sofort, so wie Enter oder Rechts. Ein Klick auf die Zeile über der Liste geht zurück, und ein Rechtsklick oder ein Klick neben die Liste ist Escape. Ein Touchscreen funktioniert genauso, und das Tutorial erklärt beides.
-manual-26 = Ein Bildschirmleser liest jede Zeile, auf der du landest. Wenn du dich verirrt hast, drücke Escape oder zweimal Pos1, um oben neu zu beginnen.
-manual-27 = Öffne als Nächstes das Tutorial in der Liste der Programme. Dort kannst du jedes Element dieses Handbuchs ausprobieren. Das Einstellungsprogramm ändert die Schriftgröße und die Farben.
+manual-17 = Tab im Einfügemodus setzt vier Leerzeichen, und Umschalt+Tab oder die Rücktaste nimmt sie wieder weg. Mit mehreren ausgewählten Zeilen verschieben Tab und Umschalt+Tab sie alle. Sicompass sagt eingerückt oder ausgerückt.
+manual-18 = Suchmodus: Drücke f im allgemeinen Modus und tippe, um die Liste einzugrenzen. Enter geht zum Treffer und Escape bricht ab. Strg+F sucht alles unter dir und sagt, wann eine lange Suche fertig ist.
+manual-19 = Befehlsmodus: Drücke den Doppelpunkt für die Befehle der Zeile, auf der du bist, zum Beispiel öffnen mit. Im Terminal und in Claude startet er eine Sitzung, und ein zweiter Doppelpunkt lässt dich eine Zeile schreiben. Tab vervollständigt sie, und Enter setzt sie in die Eingabe.
+manual-20 = Strg+Doppelpunkt im Einfügemodus öffnet eine Liste zum Suchen, während du tippst: was das Programm ergänzen kann, seine Befehle und die anderen Zeilen um dich herum. Enter setzt, was du wählst, in die Eingabe oder führt den Befehl aus, und Escape geht zurück zu deinem Text.
+manual-21 = Scroll-Modus: Drücke s, um eine lange Liste als eine Seite zu lesen. Bild hoch, Bild runter, Pos1 und Ende gehen hindurch, und Escape verlässt ihn.
+manual-22 = Im-Element-Modus: Drücke Rechts auf einer Zeile mit mehreren Links, Schaltflächen, Bildern oder Videos. Die Pfeiltasten wechseln zwischen ihnen, Pos1 und Ende gehen zum Anfang und Ende einer Reihe, und Strg+Pos1 und Strg+Ende zum ersten und letzten. Auf einer Zeile mit einem Pfeil nach rechts geht Rechts beim letzten in die Zeile hinein.
+manual-23 = Meta-Modus: Drücke m, um jede Taste zu sehen, die auf der aktuellen Zeile funktioniert, und tippe, um sie einzugrenzen. Verlaufsmodus: Drücke z, um zu sehen, was du getan hast. Strg+Z macht rückgängig und Strg+Umschalt+Z stellt wieder her.
+manual-24 = Der Anfängerhandbuchmodus ist diese Liste. Escape bringt dich immer zurück zum allgemeinen Modus, und Tab öffnet das Handbuch wieder.
+manual-25 = Der Reiterwechsel-Modus hält mehrere Orte gleichzeitig offen. Drücke t, um den Wechsler zu öffnen und mit Enter einen zu wählen, oder Strg+T, um einen neuen Ort zu öffnen.
+manual-26 = Strg+C kopiert die aktuelle Zeile, Strg+Umschalt+C kopiert einen Link oder einen Wert, und Strg+V fügt ein. Strg+W sagt dir, wo du bist.
+manual-27 = Maus: Ein Klick benutzt eine Zeile sofort, so wie Enter oder Rechts. Ein Klick auf die Zeile über der Liste geht zurück, und ein Rechtsklick oder ein Klick neben die Liste ist Escape. Ein Touchscreen funktioniert genauso, und das Tutorial erklärt beides.
+manual-28 = Ein Bildschirmleser liest jede Zeile, auf der du landest. Wenn du dich verirrt hast, drücke Escape oder zweimal Pos1, um oben neu zu beginnen.
+manual-29 = Öffne als Nächstes das Tutorial in der Liste der Programme. Dort kannst du jedes Element dieses Handbuchs ausprobieren. Das Einstellungsprogramm ändert die Schriftgröße und die Farben.

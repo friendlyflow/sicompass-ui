@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+Needs the next sicompass-sdk (`input::indent`, `input::unindent`, `input::backspace_from`).
+
+- Tab in insert mode puts in four spaces, in every field. With several lines selected it indents each of them. Shift+Tab takes up to four spaces, or one tab character, off the line or the selected lines, and Backspace in the spaces that start a line goes back to the previous multiple of four. A password field takes no Tab. Tab used to open a search of the list here, a leftover from before search moved to f.
+- Ctrl+: in insert mode opens one list to search from the field you are typing in. It lists what the program completes a line with (Claude's skills and earlier prompts, the terminal's programs and earlier commands), the program's commands where `:` has a palette of them, and the other lines of the list. Enter puts a word in place of the word at the caret, a line in place of the text, a list line in at the caret, or saves the field and runs a command. Escape gives the field back as it was. `completions()` is asked of every provider for it, not only one with a prompt.
+- The beginner's manual has two more lines, for Tab and for Ctrl+: in insert mode.
+
 ## 0.2.10
 
 - The text editor's line numbers setting numbers the text editor's lines only. Another editor's lines, such as the spreadsheet's cells, have no number in their list prefix.

@@ -1069,7 +1069,7 @@ fn with_several_targets_arrow(label: String, targets: usize) -> String {
     format!("+{}", &label[1..])
 }
 
-fn build_str_label(s: &str, parent_has_radio: bool) -> String {
+pub(crate) fn build_str_label(s: &str, parent_has_radio: bool) -> String {
     // Strip <one-opt> / <many-opt> first
     let stripped_opt;
     let s: &str = if tags::has_one_opt(s) {
@@ -1821,7 +1821,7 @@ fn build_meta_list(renderer: &mut AppRenderer) {
 
 /// How many lines the beginner's manual has: `manual-01` to `manual-NN` in the locale
 /// files, in the order they are read.
-pub const MANUAL_LINES: usize = 27;
+pub const MANUAL_LINES: usize = 29;
 
 /// The Fluent key prefix of the application's beginner's manual: `manual-01` and on.
 pub const MANUAL_PREFIX: &str = "manual";
@@ -1940,6 +1940,15 @@ fn build_command_list(renderer: &mut AppRenderer) {
                 })
                 .collect();
             renderer.total_list = items;
+        }
+        CommandPhase::Field => {
+            // Built once as Ctrl+: opens (`handle_ctrl_colon_insert`), from the
+            // field's level, which is gone from `total_list` by now.
+            renderer.total_list = renderer
+                .field_stash
+                .as_ref()
+                .map(|s| s.rows.clone())
+                .unwrap_or_default();
         }
         CommandPhase::Provider => {
             // Show secondary selection list (e.g. list of apps for "open with")

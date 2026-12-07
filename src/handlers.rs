@@ -1705,7 +1705,9 @@ pub fn handle_tab(r: &mut AppRenderer) {
         Coordinate::Scroll | Coordinate::ScrollSearch => {
             // Tab does nothing in scroll mode: Ctrl+F is its search.
         }
-        Coordinate::General | Coordinate::Insert | Coordinate::Manual => {
+        // Not Insert: there Tab indents (`handle_tab_insert`), and Ctrl+: is
+        // what searches the list from a field (`handle_ctrl_colon_insert`).
+        Coordinate::General | Coordinate::Manual => {
             r.search_in_manual = r.coordinate == Coordinate::Manual;
             if r.search_in_manual {
                 r.manual_index = r.list_index;
@@ -1724,6 +1726,283 @@ pub fn handle_tab(r: &mut AppRenderer) {
         }
         _ => {}
     }
+}
+
+/// A message of this crate's bundles in the language in use, or `fallback` when
+/// none is registered.
+fn localized(key: &str, fallback: &str) -> String {
+    crate::shortcuts::register_translations();
+    let text = sicompass_sdk::localize::t(key);
+    if text == key {
+        fallback.to_owned()
+    } else {
+        text
+    }
+}
+
+/// Put an edit of the field's text, caret and selection in place, the way a
+/// typed key does: recorded for undo, the caret solid, the row redrawn.
+fn apply_field_edit(r: &mut AppRenderer, e: sicompass_sdk::input::Edited) {
+    r.input_buffer = e.text;
+    r.cursor_position = e.caret;
+    r.selection_anchor = e.anchor;
+    r.caret.reset(sdl_ticks());
+    apply_insert_session_chunk(r);
+    r.needs_redraw = true;
+}
+
+/// Tab in Insert: four spaces at the caret, or every selected line indented.
+/// Nothing in a password field, where four invisible spaces would only ever be
+/// a mistake.
+pub fn handle_tab_insert(r: &mut AppRenderer) {
+    if r.input_is_password {
+        return;
+    }
+    let e = sicompass_sdk::input::indent(&r.input_buffer, r.cursor_position, r.selection_anchor);
+    apply_field_edit(r, e);
+    announce_text(r, &localized("speak-indent", "indent"));
+}
+
+/// Shift+Tab in Insert: the indent off the caret's line, or off every selected
+/// line. Says so when there was none.
+pub fn handle_shift_tab_insert(r: &mut AppRenderer) {
+    match sicompass_sdk::input::unindent(&r.input_buffer, r.cursor_position, r.selection_anchor) {
+        Some(e) => {
+            apply_field_edit(r, e);
+            announce_text(r, &localized("speak-unindent", "unindent"));
+        }
+        None => announce_text(r, &localized("speak-no-indent", "no indent")),
+    }
+}
+
+/// Ctrl+: in Insert: one list to search from a field, and the row picked fills
+/// it or runs. The rows, in order:
+///
+/// 1. what the provider completes a line with, words then whole lines (Claude's
+///    skills and earlier prompts, the terminal's programs and earlier commands),
+///    asked of every provider, not only one with a prompt,
+/// 2. the provider's commands, where `:` has a palette of them,
+/// 3. the other rows of the list the field is in.
+///
+/// The field is kept aside in [`crate::app_state::FieldStash`] while the list
+/// is up: Escape puts it back as it was, and Enter puts it back with the row in
+/// it (see [`handle_enter_field`]). Refused in a password field, and when there
+/// is nothing to list.
+pub fn handle_ctrl_colon_insert(r: &mut AppRenderer) {
+    use crate::app_state::{FieldRow, FieldStash};
+    if r.coordinate != Coordinate::Insert || r.input_is_password {
+        return;
+    }
+    let mut rows: Vec<crate::app_state::RenderListItem> = Vec::new();
+    let mut kinds: Vec<FieldRow> = Vec::new();
+    let mut push = |label: String, text: String, kind: FieldRow| {
+        let mut id = IdArray::new();
+        id.push(rows.len());
+        rows.push(crate::app_state::RenderListItem {
+            id,
+            label,
+            data: None,
+            nav_path: Some(text),
+            ext_prefix: None,
+        });
+        kinds.push(kind);
+    };
+
+    let completions = crate::provider::completions(r);
+    for w in completions.words {
+        push(w.label, w.data, FieldRow::Word);
+    }
+    for l in completions.lines {
+        push(l.label, l.data, FieldRow::Line);
+    }
+    if field_has_command_palette(r) {
+        for cmd in crate::provider::get_commands(r) {
+            let label = list::build_str_label(&format!("<button>{cmd}</button>{cmd}"), false);
+            push(label, cmd, FieldRow::Command);
+        }
+    }
+    let field_idx = r.current_id.last().unwrap_or(0);
+    let level: Vec<(String, String)> = sicompass_sdk::ffon::get_ffon_at_id(&r.ffon, &r.current_id)
+        .map(|arr| {
+            arr.iter()
+                .enumerate()
+                .filter(|(i, _)| *i != field_idx)
+                .filter_map(|(i, el)| {
+                    let key = match el {
+                        FfonElement::Str(s) => s.as_str(),
+                        FfonElement::Obj(o) => o.key.as_str(),
+                    };
+                    let text = if sicompass_sdk::tags::has_input(key) {
+                        let raw = sicompass_sdk::tags::extract_input(key).unwrap_or_default();
+                        value_of_row(r, &raw)
+                    } else {
+                        sicompass_sdk::tags::strip_display(key)
+                    };
+                    if text.trim().is_empty() || sicompass_sdk::tags::has_password(key) {
+                        return None;
+                    }
+                    let label = r
+                        .total_list
+                        .iter()
+                        .find(|it| it.id.last() == Some(i) && it.id.depth() == r.current_id.depth())
+                        .map(|it| it.label.clone())
+                        .unwrap_or_else(|| text.clone());
+                    Some((label, text))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    for (label, text) in level {
+        push(label, text, FieldRow::Row);
+    }
+
+    if rows.is_empty() {
+        announce_text(
+            r,
+            &localized("speak-nothing-to-pick", "nothing to pick from here"),
+        );
+        return;
+    }
+
+    r.field_stash = Some(FieldStash {
+        input_buffer: std::mem::take(&mut r.input_buffer),
+        cursor_position: r.cursor_position,
+        selection_anchor: r.selection_anchor.take(),
+        current_id: r.current_id.clone(),
+        list_index: r.list_index,
+        scroll_offset: r.scroll_offset,
+        previous_coordinate: r.previous_coordinate,
+        rows,
+        kinds,
+    });
+    r.previous_coordinate = Coordinate::Insert;
+    r.coordinate = Coordinate::Command;
+    r.current_command = CommandPhase::Field;
+    r.provider_command_name.clear();
+    r.cursor_position = 0;
+    r.scroll_offset = 0;
+    list::create_list_current_layer(r);
+    let ctx = r
+        .current_list_item()
+        .map(|it| crate::accesskit_sdl::label_to_speech(&it.label));
+    r.speak_mode_change(ctx);
+    r.caret.reset(sdl_ticks());
+    r.needs_redraw = true;
+}
+
+/// True where the field layer lists the provider's commands: where `:` in
+/// general mode would open a palette of them. Not in a session (Claude, the
+/// terminal) or a repository, whose commands swap views and are the app's to
+/// run, and not in a provider with a prompt, whose completions are listed
+/// instead.
+fn field_has_command_palette(r: &AppRenderer) -> bool {
+    !is_browse_then_session_provider(r)
+        && !browse_then_view_is_open(r)
+        && !browse_then_view_is_browsing(r)
+        && !crate::provider::get_commands(r)
+            .iter()
+            .any(|c| c == sicompass_sdk::plugin_abi::COMPOSE_COMMAND)
+}
+
+/// Put the field back the way Ctrl+: found it, in Insert. `None` when no field
+/// layer was open.
+fn restore_field(r: &mut AppRenderer) -> Option<(Vec<crate::app_state::FieldRow>, usize)> {
+    let stash = r.field_stash.take()?;
+    // What was highlighted, as an index into the layer's own rows.
+    let picked = field_pick(r);
+    r.current_command = CommandPhase::None;
+    r.provider_command_name.clear();
+    r.coordinate = Coordinate::Insert;
+    r.previous_coordinate = stash.previous_coordinate;
+    r.input_buffer = stash.input_buffer;
+    r.cursor_position = stash.cursor_position;
+    r.selection_anchor = stash.selection_anchor;
+    r.current_id = stash.current_id;
+    list::create_list_current_layer(r);
+    r.list_index = stash.list_index;
+    r.scroll_offset = stash.scroll_offset;
+    r.caret.reset(sdl_ticks());
+    r.needs_redraw = true;
+    Some((stash.kinds, picked.unwrap_or(usize::MAX)))
+}
+
+/// The highlighted row of the field layer, as an index into its rows. `None`
+/// when the search matched nothing.
+fn field_pick(r: &AppRenderer) -> Option<usize> {
+    if r.filtered_list_indices.is_empty() {
+        if r.search_found_nothing() || r.total_list.is_empty() {
+            return None;
+        }
+        return Some(r.list_index);
+    }
+    r.filtered_list_indices.get(r.list_index).copied()
+}
+
+/// Escape in the field layer: the field as it was, still being edited.
+pub fn handle_escape_field(r: &mut AppRenderer) {
+    if restore_field(r).is_none() {
+        return;
+    }
+    let line = r.input_buffer.clone();
+    r.speak_mode_change(Some(line));
+}
+
+/// Enter in the field layer, by the kind of row picked:
+///
+/// - a word goes in place of the word at the field's caret, with a space after
+///   it, as Tab completes in second command mode,
+/// - a line takes the place of the field's whole text,
+/// - a row of the list goes in at the caret, in place of a selection,
+/// - a command saves the field, as Enter in Insert does, then runs on its row.
+///
+/// Every fill is one more edit of the field, so Ctrl+Z takes it back.
+pub fn handle_enter_field(r: &mut AppRenderer) {
+    use crate::app_state::FieldRow;
+    let text = r.current_list_item().and_then(|it| it.nav_path.clone());
+    let Some((kinds, picked)) = restore_field(r) else {
+        return;
+    };
+    let (Some(kind), Some(text)) = (kinds.get(picked).copied(), text) else {
+        let line = r.input_buffer.clone();
+        r.speak_mode_change(Some(line));
+        return;
+    };
+    match kind {
+        FieldRow::Word | FieldRow::Line => {
+            r.selection_anchor = None;
+            put_completion(
+                &mut r.input_buffer,
+                &mut r.cursor_position,
+                &text,
+                kind == FieldRow::Word,
+            );
+        }
+        FieldRow::Row => {
+            if has_selection(r) {
+                delete_selection(r);
+            }
+            let pos = r.cursor_position.min(r.input_buffer.len());
+            r.input_buffer.insert_str(pos, &text);
+            r.cursor_position = pos + text.len();
+        }
+        FieldRow::Command => {
+            handle_enter_insert(r);
+            if r.coordinate == Coordinate::Insert {
+                // The field refused to save: stay in it, with what it said.
+                return;
+            }
+            r.previous_coordinate = r.coordinate;
+            r.coordinate = Coordinate::Command;
+            r.current_command = CommandPhase::None;
+            r.input_buffer.clear();
+            r.cursor_position = 0;
+            run_palette_command(r, text);
+            return;
+        }
+    }
+    apply_insert_session_chunk(r);
+    let line = r.input_buffer.clone();
+    r.speak_mode_change(Some(line));
 }
 
 /// Enter command mode (:).
@@ -2064,30 +2343,33 @@ fn complete_from_selection(r: &mut AppRenderer) -> bool {
     let Some((text, is_word)) = compose_selection(r) else {
         return false;
     };
+    put_completion(&mut r.input_buffer, &mut r.cursor_position, &text, is_word);
+    r.selection_anchor = None;
+    true
+}
+
+/// Put a completion in `line`: a word in place of the word at the caret,
+/// followed by a space (never a second one), a whole line in place of
+/// everything. The caret ends up after what went in.
+fn put_completion(line: &mut String, caret: &mut usize, text: &str, is_word: bool) {
     if is_word {
-        let span = list::word_span_at(&r.input_buffer, r.cursor_position);
-        let followed_by_space = r.input_buffer[span.end..].starts_with(char::is_whitespace);
+        let span = list::word_span_at(line, *caret);
+        let followed_by_space = line[span.end..].starts_with(char::is_whitespace);
         let insert = if followed_by_space {
-            text
+            text.to_owned()
         } else {
             format!("{text} ")
         };
-        r.input_buffer.replace_range(span.clone(), &insert);
-        r.cursor_position = span.start + insert.len();
+        line.replace_range(span.clone(), &insert);
+        *caret = span.start + insert.len();
         if followed_by_space {
             // Past the space that was already there.
-            let next = r.input_buffer[r.cursor_position..]
-                .chars()
-                .next()
-                .map_or(0, char::len_utf8);
-            r.cursor_position += next;
+            *caret += line[*caret..].chars().next().map_or(0, char::len_utf8);
         }
     } else {
-        r.input_buffer = text;
-        r.cursor_position = r.input_buffer.len();
+        *line = text.to_owned();
+        *caret = line.len();
     }
-    r.selection_anchor = None;
-    true
 }
 
 /// Tab in second command mode: complete the line from the highlighted row, and
@@ -2478,6 +2760,7 @@ pub fn handle_enter_command(r: &mut AppRenderer) {
     match r.current_command {
         // Its own Enter row takes the key, ahead of this one.
         CommandPhase::Compose => handle_enter_compose(r),
+        CommandPhase::Field => handle_enter_field(r),
         CommandPhase::Controls => {
             // Window-controls palette: map the selected button's action key
             // (stashed in `nav_path`) to a `WindowAction` and hand it to the
@@ -2504,88 +2787,7 @@ pub fn handle_enter_command(r: &mut AppRenderer) {
                     return;
                 }
             };
-
-            // The bookmark toggle re-labels a row and nothing else. The generic
-            // state-toggle path below would unwind the cursor to the provider
-            // root and rebuild the whole tree for that — fine for the commands
-            // that reload the page anyway, but here it would throw the reader
-            // out of what they were reading. Route it to the `b` key's handler
-            // so both entry points behave identically.
-            if cmd == CMD_TOGGLE_BOOKMARK {
-                r.current_command = CommandPhase::None;
-                r.coordinate = r.previous_coordinate;
-                r.previous_coordinate = Coordinate::General;
-                handle_toggle_bookmark(r);
-                return;
-            }
-
-            // Get the current element key for the provider
-            let (element_key, element_type) = {
-                let arr = get_ffon_at_id(&r.ffon, &r.current_id);
-                let idx = r.current_id.last().unwrap_or(0);
-                match arr.and_then(|a| a.get(idx)) {
-                    Some(sicompass_sdk::ffon::FfonElement::Str(s)) => (s.clone(), 0),
-                    Some(sicompass_sdk::ffon::FfonElement::Obj(o)) => (o.key.clone(), 1),
-                    None => {
-                        handle_escape(r);
-                        return;
-                    }
-                }
-            };
-
-            r.provider_command_name = cmd.clone();
-            r.current_command = CommandPhase::Provider;
-
-            // Ask the provider to handle the command
-            let result = crate::provider::handle_command(r, &cmd, &element_key, element_type);
-
-            if let Some(new_elem) = result {
-                insert_returned_element(r, new_elem);
-            } else if !r.error_message.is_empty() {
-                // Provider set an error
-                r.current_command = CommandPhase::None;
-                r.coordinate = rest_coordinate(r);
-                r.speak_mode_change(None);
-                list::create_list_current_layer(r);
-                r.needs_redraw = true;
-            } else {
-                // No result, no error → provider needs a secondary selection
-                r.input_buffer.clear();
-                r.cursor_position = 0;
-                list::create_list_current_layer(r); // now shows secondary items
-                r.scroll_offset = 0;
-
-                if r.total_list.is_empty() {
-                    // Command was a state toggle (e.g. show/hide properties,
-                    // sort order) — return to previous mode and refresh.
-                    r.current_command = CommandPhase::None;
-                    r.coordinate = r.previous_coordinate;
-                    r.speak_mode_change(None);
-                    r.previous_coordinate = Coordinate::General;
-
-                    let is_fs = crate::provider::get_active_provider_ref(r)
-                        .map(|p| p.path_is_filesystem())
-                        .unwrap_or(false);
-                    if is_fs {
-                        // Path-backed providers (filebrowser, editor): keep the
-                        // cursor in the current directory and re-fetch every
-                        // level along the visible path, so the toggle persists
-                        // at all depths instead of snapping the view back to the
-                        // filesystem root.
-                        crate::provider::refresh_visible_path(r);
-                    } else {
-                        // Other providers' `fetch()` rebuilds their whole tree,
-                        // so staying deep is meaningless — unwind to the provider
-                        // root and rebuild (matches C: while depth > 2).
-                        while r.current_id.depth() > 2 {
-                            navigate_left_raw(r);
-                        }
-                        crate::provider::refresh_current_directory(r);
-                    }
-                    list::create_list_current_layer(r);
-                }
-                r.needs_redraw = true;
-            }
+            run_palette_command(r, cmd);
         }
 
         CommandPhase::Provider => {
@@ -2612,6 +2814,93 @@ pub fn handle_enter_command(r: &mut AppRenderer) {
             r.scroll_offset = 0;
             r.needs_redraw = true;
         }
+    }
+}
+
+/// Run the command `cmd` of the palette on the row the cursor is on, as Enter
+/// on its row in command mode does. Called in command mode, with
+/// `previous_coordinate` the mode to go back to.
+fn run_palette_command(r: &mut AppRenderer, cmd: String) {
+    // The bookmark toggle re-labels a row and nothing else. The generic
+    // state-toggle path below would unwind the cursor to the provider
+    // root and rebuild the whole tree for that — fine for the commands
+    // that reload the page anyway, but here it would throw the reader
+    // out of what they were reading. Route it to the `b` key's handler
+    // so both entry points behave identically.
+    if cmd == CMD_TOGGLE_BOOKMARK {
+        r.current_command = CommandPhase::None;
+        r.coordinate = r.previous_coordinate;
+        r.previous_coordinate = Coordinate::General;
+        handle_toggle_bookmark(r);
+        return;
+    }
+
+    // Get the current element key for the provider
+    let (element_key, element_type) = {
+        let arr = get_ffon_at_id(&r.ffon, &r.current_id);
+        let idx = r.current_id.last().unwrap_or(0);
+        match arr.and_then(|a| a.get(idx)) {
+            Some(sicompass_sdk::ffon::FfonElement::Str(s)) => (s.clone(), 0),
+            Some(sicompass_sdk::ffon::FfonElement::Obj(o)) => (o.key.clone(), 1),
+            None => {
+                handle_escape(r);
+                return;
+            }
+        }
+    };
+
+    r.provider_command_name = cmd.clone();
+    r.current_command = CommandPhase::Provider;
+
+    // Ask the provider to handle the command
+    let result = crate::provider::handle_command(r, &cmd, &element_key, element_type);
+
+    if let Some(new_elem) = result {
+        insert_returned_element(r, new_elem);
+    } else if !r.error_message.is_empty() {
+        // Provider set an error
+        r.current_command = CommandPhase::None;
+        r.coordinate = rest_coordinate(r);
+        r.speak_mode_change(None);
+        list::create_list_current_layer(r);
+        r.needs_redraw = true;
+    } else {
+        // No result, no error → provider needs a secondary selection
+        r.input_buffer.clear();
+        r.cursor_position = 0;
+        list::create_list_current_layer(r); // now shows secondary items
+        r.scroll_offset = 0;
+
+        if r.total_list.is_empty() {
+            // Command was a state toggle (e.g. show/hide properties,
+            // sort order) — return to previous mode and refresh.
+            r.current_command = CommandPhase::None;
+            r.coordinate = r.previous_coordinate;
+            r.speak_mode_change(None);
+            r.previous_coordinate = Coordinate::General;
+
+            let is_fs = crate::provider::get_active_provider_ref(r)
+                .map(|p| p.path_is_filesystem())
+                .unwrap_or(false);
+            if is_fs {
+                // Path-backed providers (filebrowser, editor): keep the
+                // cursor in the current directory and re-fetch every
+                // level along the visible path, so the toggle persists
+                // at all depths instead of snapping the view back to the
+                // filesystem root.
+                crate::provider::refresh_visible_path(r);
+            } else {
+                // Other providers' `fetch()` rebuilds their whole tree,
+                // so staying deep is meaningless — unwind to the provider
+                // root and rebuild (matches C: while depth > 2).
+                while r.current_id.depth() > 2 {
+                    navigate_left_raw(r);
+                }
+                crate::provider::refresh_current_directory(r);
+            }
+            list::create_list_current_layer(r);
+        }
+        r.needs_redraw = true;
     }
 }
 
@@ -4436,6 +4725,11 @@ pub fn handle_escape(r: &mut AppRenderer) {
         apply_view_command(r, VIEW_CMD_CLOSE);
         return;
     }
+    // The list Ctrl+: opened from a field: back to the field as it was.
+    if r.coordinate.base() == Coordinate::Command && r.current_command == CommandPhase::Field {
+        handle_escape_field(r);
+        return;
+    }
     match r.coordinate.base() {
         Coordinate::Insert => {
             // Discard any per-keystroke `<input>` edit session: restore the
@@ -4932,14 +5226,21 @@ pub fn handle_backspace(r: &mut AppRenderer) {
                 r.needs_redraw = true;
                 true
             } else if r.cursor_position > 0 {
-                // Find the char boundary before cursor
-                let before = &r.input_buffer[..r.cursor_position];
-                let new_end = before
-                    .char_indices()
-                    .next_back()
-                    .map(|(i, _)| i)
-                    .unwrap_or(0);
-                let deleted = r.input_buffer[new_end..r.cursor_position].chars().next();
+                // Find the char boundary before cursor. In a field, the spaces
+                // that start a line go back to the previous multiple of four, so
+                // one press takes back a Tab.
+                let new_end = if r.coordinate == Coordinate::Insert {
+                    sicompass_sdk::input::backspace_from(&r.input_buffer, r.cursor_position)
+                } else {
+                    r.input_buffer[..r.cursor_position]
+                        .char_indices()
+                        .next_back()
+                        .map(|(i, _)| i)
+                        .unwrap_or(0)
+                };
+                let removed = &r.input_buffer[new_end..r.cursor_position];
+                let took_indent = removed.chars().nth(1).is_some();
+                let deleted = removed.chars().next();
                 r.input_buffer.replace_range(new_end..r.cursor_position, "");
                 r.cursor_position = new_end;
                 r.caret.reset(sdl_ticks());
@@ -4952,6 +5253,8 @@ pub fn handle_backspace(r: &mut AppRenderer) {
                         | Coordinate::Meta
                 ) {
                     r.speak_current_element();
+                } else if took_indent {
+                    announce_text(r, &localized("speak-unindent", "unindent"));
                 } else if let Some(ch) = deleted {
                     // Insert / scroll-search have no list selection to speak —
                     // echo the character just deleted, matching typing feedback.
@@ -10581,17 +10884,20 @@ mod tests {
     }
 
     #[test]
-    fn colon_while_typing_is_a_typed_colon() {
+    fn colon_while_typing_is_a_typed_colon_and_ctrl_colon_opens_the_field_list() {
         let (mut r, _) = make_renderer_with_compose();
         r.current_id.set_last(2);
         handle_a(&mut r);
         assert_eq!(r.coordinate, Coordinate::Insert);
         assert!(!compose_available(&r));
+        let typed = r.input_buffer.clone();
+        crate::events::dispatch_key(
+            &mut r,
+            Some(sdl3::keyboard::Keycode::Semicolon),
+            sdl3::keyboard::Mod::LSHIFTMOD,
+        );
+        assert_eq!(r.coordinate, Coordinate::Insert, "`:` is typed");
         for (key, keymod) in [
-            (
-                sdl3::keyboard::Keycode::Semicolon,
-                sdl3::keyboard::Mod::LSHIFTMOD,
-            ),
             (
                 sdl3::keyboard::Keycode::Semicolon,
                 sdl3::keyboard::Mod::LSHIFTMOD | sdl3::keyboard::Mod::LCTRLMOD,
@@ -10602,7 +10908,14 @@ mod tests {
             ),
         ] {
             crate::events::dispatch_key(&mut r, Some(key), keymod);
+            assert_eq!(r.coordinate, Coordinate::Command, "{key:?} {keymod:?}");
+            assert_eq!(r.current_command, CommandPhase::Field);
+            handle_escape(&mut r);
             assert_eq!(r.coordinate, Coordinate::Insert, "{key:?} {keymod:?}");
+            assert_eq!(
+                r.input_buffer, typed,
+                "Escape gives the field back as it was"
+            );
         }
     }
 
@@ -15756,5 +16069,239 @@ mod tests {
             Coordinate::SessionFirstCommand,
             "not General: the session is still up"
         );
+    }
+}
+
+/// Tab, Shift+Tab and Backspace in a field, and the list Ctrl+: opens from it.
+#[cfg(test)]
+mod field_tests {
+    use super::*;
+    use sdl3::keyboard::{Keycode, Mod};
+    use sicompass_sdk::provider::{Completions, ListItem, Provider};
+    use std::sync::{Arc, Mutex};
+
+    /// A provider with a prompt-less list: one input between two lines, a
+    /// command, and a word and a line to complete from.
+    struct Notes {
+        ran: Arc<Mutex<Vec<String>>>,
+        saved: Arc<Mutex<Vec<String>>>,
+    }
+    impl Provider for Notes {
+        fn name(&self) -> &str {
+            "notes"
+        }
+        fn fetch(&mut self) -> Vec<FfonElement> {
+            vec![
+                FfonElement::new_str("alpha line"),
+                FfonElement::new_str("<input>hello wor</input>"),
+                FfonElement::new_str("beta line"),
+            ]
+        }
+        fn commit_edit(&mut self, _old: &str, new: &str) -> bool {
+            self.saved.lock().unwrap().push(new.to_owned());
+            true
+        }
+        fn commands(&self) -> Vec<String> {
+            vec!["sort".to_owned()]
+        }
+        fn handle_command(
+            &mut self,
+            cmd: &str,
+            _k: &str,
+            _t: i32,
+            _e: &mut String,
+        ) -> Option<FfonElement> {
+            self.ran.lock().unwrap().push(cmd.to_owned());
+            None
+        }
+        fn completions(&mut self) -> Completions {
+            Completions {
+                words: vec![ListItem {
+                    label: "world".to_owned(),
+                    data: "world".to_owned(),
+                }],
+                lines: vec![ListItem {
+                    label: "a whole line".to_owned(),
+                    data: "a whole line".to_owned(),
+                }],
+            }
+        }
+    }
+
+    struct Fixture {
+        r: AppRenderer,
+        ran: Arc<Mutex<Vec<String>>>,
+        saved: Arc<Mutex<Vec<String>>>,
+    }
+
+    /// Editing the input, caret at the end of `hello wor`.
+    fn editing() -> Fixture {
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let saved = Arc::new(Mutex::new(Vec::new()));
+        let mut prov = Notes {
+            ran: ran.clone(),
+            saved: saved.clone(),
+        };
+        let mut root = FfonElement::new_obj("notes");
+        for child in prov.fetch() {
+            root.as_obj_mut().unwrap().push(child);
+        }
+        let mut r = AppRenderer::new();
+        r.ffon = vec![root];
+        r.current_id = {
+            let mut id = IdArray::new();
+            id.push(0);
+            id.push(1);
+            id
+        };
+        r.providers.push(Box::new(prov));
+        list::create_list_current_layer(&mut r);
+        r.list_index = 1;
+        handle_a(&mut r);
+        assert_eq!(r.coordinate, Coordinate::Insert);
+        assert_eq!(r.input_buffer, "hello wor");
+        Fixture { r, ran, saved }
+    }
+
+    fn key(r: &mut AppRenderer, k: Keycode, m: Mod) {
+        crate::shortcuts::dispatch_key(r, Some(k), m);
+    }
+
+    fn labels(r: &AppRenderer) -> Vec<String> {
+        r.total_list.iter().map(|it| it.label.clone()).collect()
+    }
+
+    fn pick(r: &mut AppRenderer, label_part: &str) {
+        r.list_index = r
+            .total_list
+            .iter()
+            .position(|it| it.label.contains(label_part))
+            .unwrap_or_else(|| panic!("no row {label_part:?} in {:?}", labels(r)));
+    }
+
+    #[test]
+    fn tab_puts_four_spaces_in_and_stays_in_the_field() {
+        let mut f = editing();
+        f.r.cursor_position = 0;
+        key(&mut f.r, Keycode::Tab, Mod::empty());
+        assert_eq!(f.r.coordinate, Coordinate::Insert, "no search any more");
+        assert_eq!(f.r.input_buffer, "    hello wor");
+        assert_eq!(f.r.cursor_position, 4);
+    }
+
+    #[test]
+    fn shift_tab_and_backspace_take_a_tab_back() {
+        let mut f = editing();
+        f.r.cursor_position = 0;
+        key(&mut f.r, Keycode::Tab, Mod::empty());
+        key(&mut f.r, Keycode::Tab, Mod::empty());
+        assert_eq!(f.r.input_buffer, "        hello wor");
+        key(&mut f.r, Keycode::Tab, Mod::LSHIFTMOD);
+        assert_eq!(f.r.input_buffer, "    hello wor");
+        assert_eq!(f.r.cursor_position, 4);
+        key(&mut f.r, Keycode::Backspace, Mod::empty());
+        assert_eq!(f.r.input_buffer, "hello wor");
+        assert_eq!(f.r.cursor_position, 0);
+        // Past the start of a line, Backspace is one character, as ever.
+        f.r.cursor_position = f.r.input_buffer.len();
+        key(&mut f.r, Keycode::Backspace, Mod::empty());
+        assert_eq!(f.r.input_buffer, "hello wo");
+    }
+
+    #[test]
+    fn tab_does_nothing_in_a_password_field() {
+        let mut f = editing();
+        f.r.input_is_password = true;
+        key(&mut f.r, Keycode::Tab, Mod::empty());
+        assert_eq!(f.r.input_buffer, "hello wor");
+        assert_eq!(f.r.coordinate, Coordinate::Insert);
+    }
+
+    #[test]
+    fn ctrl_colon_lists_completions_commands_and_rows_and_escape_restores() {
+        let mut f = editing();
+        f.r.cursor_position = 3;
+        f.r.selection_anchor = Some(1);
+        key(&mut f.r, Keycode::Colon, Mod::LCTRLMOD);
+        assert_eq!(f.r.coordinate, Coordinate::Command);
+        assert_eq!(f.r.current_command, CommandPhase::Field);
+        let l = labels(&f.r);
+        assert_eq!(l.len(), 5, "{l:?}");
+        assert_eq!(l[0], "world");
+        assert_eq!(l[1], "a whole line");
+        assert!(l[2].contains("sort"), "{l:?}");
+        assert!(
+            l[3].contains("alpha line") && l[4].contains("beta line"),
+            "{l:?}"
+        );
+        assert!(f.r.input_buffer.is_empty(), "the search starts empty");
+
+        handle_input(&mut f.r, "bet");
+        handle_escape(&mut f.r);
+        assert_eq!(f.r.coordinate, Coordinate::Insert);
+        assert_eq!(f.r.input_buffer, "hello wor");
+        assert_eq!(f.r.cursor_position, 3);
+        assert_eq!(f.r.selection_anchor, Some(1));
+        assert!(f.r.field_stash.is_none());
+    }
+
+    #[test]
+    fn ctrl_shift_semicolon_is_ctrl_colon_too() {
+        let mut f = editing();
+        key(&mut f.r, Keycode::Semicolon, Mod::LCTRLMOD | Mod::LSHIFTMOD);
+        assert_eq!(f.r.current_command, CommandPhase::Field);
+    }
+
+    #[test]
+    fn enter_on_a_word_completes_the_word_at_the_caret() {
+        let mut f = editing();
+        key(&mut f.r, Keycode::Colon, Mod::LCTRLMOD);
+        pick(&mut f.r, "world");
+        key(&mut f.r, Keycode::Return, Mod::empty());
+        assert_eq!(f.r.coordinate, Coordinate::Insert);
+        assert_eq!(f.r.input_buffer, "hello world ");
+        assert_eq!(f.r.cursor_position, "hello world ".len());
+    }
+
+    #[test]
+    fn enter_on_a_line_replaces_the_text() {
+        let mut f = editing();
+        key(&mut f.r, Keycode::Colon, Mod::LCTRLMOD);
+        pick(&mut f.r, "a whole line");
+        key(&mut f.r, Keycode::Return, Mod::empty());
+        assert_eq!(f.r.coordinate, Coordinate::Insert);
+        assert_eq!(f.r.input_buffer, "a whole line");
+    }
+
+    #[test]
+    fn enter_on_a_row_puts_its_text_in_at_the_caret() {
+        let mut f = editing();
+        f.r.cursor_position = 5;
+        key(&mut f.r, Keycode::Colon, Mod::LCTRLMOD);
+        handle_input(&mut f.r, "beta");
+        key(&mut f.r, Keycode::Return, Mod::empty());
+        assert_eq!(f.r.coordinate, Coordinate::Insert);
+        assert_eq!(f.r.input_buffer, "hellobeta line wor");
+    }
+
+    #[test]
+    fn enter_on_a_command_saves_the_field_then_runs_it() {
+        let mut f = editing();
+        handle_input(&mut f.r, "ld");
+        key(&mut f.r, Keycode::Colon, Mod::LCTRLMOD);
+        pick(&mut f.r, "sort");
+        key(&mut f.r, Keycode::Return, Mod::empty());
+        assert_eq!(f.saved.lock().unwrap().as_slice(), ["hello world"]);
+        assert_eq!(f.ran.lock().unwrap().as_slice(), ["sort"]);
+        assert_ne!(f.r.coordinate, Coordinate::Insert);
+    }
+
+    #[test]
+    fn ctrl_colon_is_refused_in_a_password_field() {
+        let mut f = editing();
+        f.r.input_is_password = true;
+        key(&mut f.r, Keycode::Colon, Mod::LCTRLMOD);
+        assert_eq!(f.r.coordinate, Coordinate::Insert);
+        assert_eq!(f.r.input_buffer, "hello wor");
     }
 }

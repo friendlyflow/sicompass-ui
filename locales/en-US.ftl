@@ -55,7 +55,9 @@ hint-enter-go-to-match = Enter  Go to match
 
 hint-f-search = F      Search
 hint-tab-manual = Tab    Manual
-hint-tab-next-field = Tab    Next field
+hint-tab-indent = Tab    Indent
+hint-shift-tab-unindent = Shift+Tab Unindent
+hint-ctrl-command = Ctrl+:  Command
 
 hint-bspc-backspace = Bspc   Backspace
 hint-del-delete = Del    Delete
@@ -133,6 +135,10 @@ speak-tab-change = tab { $idx }/{ $total }: { $label }
 # Spoken in the newly selected language when the UI language changes, so the
 # screen reader switches voice even if the focused control's text is unchanged.
 speak-language-change = Language changed
+speak-indent = Indent
+speak-unindent = Unindent
+speak-no-indent = No indent to take off
+speak-nothing-to-pick = Nothing to pick from here
 
 # Close-tab confirmation (the question above the buttons, also spoken) and its
 # buttons. $name is the tab's breadcrumb. The -unnamed variants are used when
@@ -227,14 +233,16 @@ manual-13 = A line can hold several links, buttons, pictures or videos, and then
 manual-14 = p is a picture. Press Enter to see it big, and Escape to come back. v is a video. Press Enter to play it, and Enter again to pause it.
 manual-15 = Now the modes. A mode is what the keys do at the moment, and the header at the top says which one you are in. Most of the time you are in general mode, where you move around and press Enter.
 manual-16 = Insert mode: you enter it with i or a on an input. You type, Enter keeps the text, and Escape goes back to general mode. Ctrl+Left and Ctrl+Right move a word at a time, and Ctrl+Backspace deletes a word.
-manual-17 = Search mode: press f in general mode and type to narrow the list down. Enter goes to the match and Escape cancels. Ctrl+F searches everything below you, and tells you when a long search is done.
-manual-18 = Command mode: press the colon key for the commands of the line you are on, such as open with. In the terminal and Claude it starts a session, and a second colon lets you write a line. Tab completes it, and Enter puts it in the input.
-manual-19 = Scroll mode: press s to read a long list as one page. PgUp, PgDn, Home and End move through it, and Escape leaves.
-manual-20 = Element mode: press Right on a line with several links, buttons, pictures or videos. The arrows move between them, Home and End go to the start and end of a row, and Ctrl+Home and Ctrl+End to the first and last. On a line with an arrow right, Right on the last one goes inside it.
-manual-21 = Meta mode: press m to see every key that works on the line you are on, and type to narrow them down. Timeline mode: press z to see what you did. Ctrl+Z undoes and Ctrl+Shift+Z redoes.
-manual-22 = Beginner's manual mode is this list. Escape always takes you back to general mode, and Tab opens the manual again.
-manual-23 = Tab switcher mode keeps several places open at once. Press t to open the switcher and pick one with Enter, or press Ctrl+T to open a new place.
-manual-24 = Ctrl+C copies the line you are on, Ctrl+Shift+C copies a link or a value, and Ctrl+V pastes. Ctrl+W tells you where you are.
-manual-25 = Mouse: a click uses a line at once, as Enter or Right would. A click on the line above the list goes back, and a right click or a click beside the list is Escape. A touch screen works the same way, and the tutorial explains both.
-manual-26 = A screen reader reads every line you land on. If you are lost, press Escape, or press Home twice to start again from the top.
-manual-27 = Next, open the tutorial from the list of programs. It lets you try every element in this manual. The settings program changes the font size and the colours.
+manual-17 = Tab in insert mode puts in four spaces, and Shift+Tab or Backspace takes them out again. With several lines selected, Tab and Shift+Tab move them all. Sicompass says indent or unindent.
+manual-18 = Search mode: press f in general mode and type to narrow the list down. Enter goes to the match and Escape cancels. Ctrl+F searches everything below you, and tells you when a long search is done.
+manual-19 = Command mode: press the colon key for the commands of the line you are on, such as open with. In the terminal and Claude it starts a session, and a second colon lets you write a line. Tab completes it, and Enter puts it in the input.
+manual-20 = Ctrl+colon in insert mode opens a list to search while you type: what the program can complete, its commands and the other lines around you. Enter puts what you pick in the input, or runs the command, and Escape goes back to your text.
+manual-21 = Scroll mode: press s to read a long list as one page. PgUp, PgDn, Home and End move through it, and Escape leaves.
+manual-22 = Element mode: press Right on a line with several links, buttons, pictures or videos. The arrows move between them, Home and End go to the start and end of a row, and Ctrl+Home and Ctrl+End to the first and last. On a line with an arrow right, Right on the last one goes inside it.
+manual-23 = Meta mode: press m to see every key that works on the line you are on, and type to narrow them down. Timeline mode: press z to see what you did. Ctrl+Z undoes and Ctrl+Shift+Z redoes.
+manual-24 = Beginner's manual mode is this list. Escape always takes you back to general mode, and Tab opens the manual again.
+manual-25 = Tab switcher mode keeps several places open at once. Press t to open the switcher and pick one with Enter, or press Ctrl+T to open a new place.
+manual-26 = Ctrl+C copies the line you are on, Ctrl+Shift+C copies a link or a value, and Ctrl+V pastes. Ctrl+W tells you where you are.
+manual-27 = Mouse: a click uses a line at once, as Enter or Right would. A click on the line above the list goes back, and a right click or a click beside the list is Escape. A touch screen works the same way, and the tutorial explains both.
+manual-28 = A screen reader reads every line you land on. If you are lost, press Escape, or press Home twice to start again from the top.
+manual-29 = Next, open the tutorial from the list of programs. It lets you try every element in this manual. The settings program changes the font size and the colours.
