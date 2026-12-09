@@ -1510,6 +1510,8 @@ mod tests {
         assert!(SHARED_PATH.starts_with("/var/lib/"));
     }
 
+    // File modes are Unix's: Windows has no 0o444 to set.
+    #[cfg(unix)]
     #[test]
     fn a_lock_file_someone_else_owns_is_still_usable() {
         use std::os::unix::fs::PermissionsExt;

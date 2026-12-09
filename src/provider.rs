@@ -1508,6 +1508,14 @@ fn remove_one_opt_button_and_maybe_section(
     add_elem_obj.children.is_empty()
 }
 
+/// Whether `path` is a Windows absolute path: a drive (`C:\`, `C:/`) or UNC
+/// (`\\server\share`). [`navigate_to_path`] jumps straight to one, and
+/// `handlers::split_nav_path` splits one on `\` as well as `/`.
+pub fn is_windows_absolute(path: &str) -> bool {
+    let b = path.as_bytes();
+    b.len() >= 2 && (b[1] == b':' || (b[0] == b'\\' && b[1] == b'\\'))
+}
+
 /// Navigate a specific provider to an absolute directory path.
 ///
 /// Resets the provider to `/`, refetches, then walks each path component
@@ -1537,10 +1545,7 @@ pub fn navigate_to_path(
     // instead, mirroring C's providerNavigateToPath (provider.c:735-769).
     #[cfg(windows)]
     {
-        let b = absolute_dir.as_bytes();
-        let is_windows_absolute =
-            (b.len() >= 2 && b[1] == b':') || (b.len() >= 2 && b[0] == b'\\' && b[1] == b'\\');
-        if is_windows_absolute {
+        if is_windows_absolute(absolute_dir) {
             renderer.providers[root_idx].set_current_path(absolute_dir);
             let children = renderer.providers[root_idx].fetch();
             if let Some(FfonElement::Obj(root_obj)) = renderer.ffon.get_mut(root_idx) {

@@ -3619,8 +3619,22 @@ fn push_filesystem_path_to(r: &mut AppRenderer, origin: &IdArray, target: &IdArr
 }
 
 /// Split a nav_path like `/a/b/c` into (`/a/b`, `c`).
+///
+/// On Windows a file path from the file browser is native (`C:\a\b\c`), so
+/// there `\` separates too, but only in such a path: elsewhere a `\` can be
+/// part of a name (a note's title). A file at the top of a drive keeps the
+/// drive's own `\`, since `C:` alone means the current folder on C.
 pub fn split_nav_path(nav_path: &str) -> (&str, &str) {
-    match nav_path.rfind('/') {
+    let native = cfg!(windows) && crate::provider::is_windows_absolute(nav_path);
+    let sep = if native {
+        nav_path.rfind(['/', '\\'])
+    } else {
+        nav_path.rfind('/')
+    };
+    match sep {
+        Some(pos) if native && nav_path[..pos].ends_with(':') => {
+            (&nav_path[..=pos], &nav_path[pos + 1..])
+        }
         Some(pos) if pos > 0 => (&nav_path[..pos], &nav_path[pos + 1..]),
         Some(_) => ("/", &nav_path[1..]),
         None => ("", nav_path),
@@ -9740,6 +9754,38 @@ mod tests {
     use super::*;
     use crate::app_state::AppRenderer;
     use sicompass_sdk::ffon::{FfonElement, IdArray};
+
+    // ---- where Enter on a Ctrl+F result goes ----------------------------------
+
+    /// A path in the app splits on `/` only: a `\` there is part of a name.
+    #[test]
+    fn a_nav_path_splits_at_its_last_slash() {
+        assert_eq!(split_nav_path("/a/b/c.txt"), ("/a/b", "c.txt"));
+        assert_eq!(split_nav_path("/c.txt"), ("/", "c.txt"));
+        assert_eq!(split_nav_path("/notes/a\\b"), ("/notes", "a\\b"));
+        assert_eq!(split_nav_path("c.txt"), ("", "c.txt"));
+    }
+
+    /// The file browser's results on Windows are native paths, which
+    /// `navigate_to_path` jumps to: split at the last `\` or `/`, and keep a
+    /// drive's own `\`.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_path_splits_at_its_last_separator() {
+        assert_eq!(
+            split_nav_path(r"C:\Users\x\deep.txt"),
+            (r"C:\Users\x", "deep.txt")
+        );
+        assert_eq!(
+            split_nav_path("C:/Users/x/deep.txt"),
+            ("C:/Users/x", "deep.txt")
+        );
+        assert_eq!(split_nav_path(r"C:\x.txt"), (r"C:\", "x.txt"));
+        assert_eq!(
+            split_nav_path(r"\\server\share\x.txt"),
+            (r"\\server\share", "x.txt")
+        );
+    }
 
     // ---- asset links and asset images ---------------------------------------
     //
