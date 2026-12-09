@@ -61,6 +61,7 @@ hint-bspc-backspace = Bspc   Retour arr.
 hint-del-delete = Del    Supprimer
 hint-del-delete-fwd = Del    Suppr. avant
 hint-f5-refresh = F5     Actualiser
+hint-ctrl-r-refresh = Ctrl+R Actualiser
 
 hint-m-meta = M      Méta
 hint-z-timeline = Z      Chronologie

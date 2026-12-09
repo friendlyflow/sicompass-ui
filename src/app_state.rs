@@ -986,6 +986,15 @@ pub struct AppRenderer {
 
     // ---- Error display -----------------------------------------------------
     pub error_message: String,
+    /// A standing notice for the header, such as the "update available"
+    /// banner. Shown in the error's place while there is no error, but it is
+    /// not one: nothing reads it as a refusal. Kept apart from
+    /// `error_message` because every handler takes a non-empty
+    /// `error_message` to mean the provider refused, so a banner there kept
+    /// Enter in Insert and made the `:` commands look refused.
+    pub notice_message: String,
+    /// The notice last spoken, so `announce_error_if_new` says each one once.
+    pub last_spoken_notice: String,
     /// The last error text already announced via `pending_announcement`. Lets
     /// `announce_error_if_new` speak each error exactly once (and re-speak it
     /// if the same text is set again after being cleared).
@@ -1247,10 +1256,6 @@ pub struct AppRenderer {
     /// Maintained by [`crate::registry::HostHooks::process_update_events`];
     /// `shortcuts` reads it to decide whether to advertise the keybind.
     pub app_update_pending: bool,
-    /// True after `error_message` has been clobbered with an "Update
-    /// available" banner so the per-frame writer doesn't re-clobber real
-    /// errors. Reset whenever the underlying status changes.
-    pub update_message_active: bool,
 }
 
 /// One tab's state.
@@ -1408,6 +1413,8 @@ impl AppRenderer {
             current_element_base_x: 0.0,
             current_element_y: 0.0,
             error_message: String::new(),
+            notice_message: String::new(),
+            last_spoken_notice: String::new(),
             last_spoken_error: String::new(),
             current_command: CommandPhase::None,
             provider_command_name: String::new(),
@@ -1463,7 +1470,6 @@ impl AppRenderer {
             settings_queue: None,
             hooks: Box::new(crate::registry::NoHooks),
             app_update_pending: false,
-            update_message_active: false,
         }
     }
 
@@ -2132,21 +2138,43 @@ impl AppRenderer {
     /// when the error clears, so the same text spoken again is re-announced.
     /// Toggles `announcement_parity` so a repeat still produces a tree diff.
     pub fn announce_error_if_new(&mut self) {
-        if self.error_message.is_empty() {
+        // A notice is spoken once, when it appears or changes, and not again
+        // each time an error in front of it clears.
+        // A notice that appears behind an error waits until the error clears.
+        let message = if !self.error_message.is_empty() {
+            self.error_message.clone()
+        } else if self.notice_message != self.last_spoken_notice {
+            self.last_spoken_notice = self.notice_message.clone();
+            if self.notice_message.is_empty() {
+                self.last_spoken_error.clear();
+                return;
+            }
+            self.notice_message.clone()
+        } else {
             self.last_spoken_error.clear();
             return;
-        }
-        if self.error_message == self.last_spoken_error {
+        };
+        if message == self.last_spoken_error {
             return;
         }
-        self.last_spoken_error = self.error_message.clone();
+        self.last_spoken_error = message.clone();
         self.announcement_parity = !self.announcement_parity;
         let sentinel = if self.announcement_parity {
             "\u{200B}"
         } else {
             ""
         };
-        self.pending_announcement = Some(format!("{}{sentinel}", self.error_message));
+        self.pending_announcement = Some(format!("{message}{sentinel}"));
+    }
+
+    /// What the header shows after its title: the error when there is one,
+    /// else the standing notice (see `notice_message`).
+    pub fn header_message(&self) -> &str {
+        if self.error_message.is_empty() {
+            &self.notice_message
+        } else {
+            &self.error_message
+        }
     }
 
     /// Set the pending screen-reader announcement to the currently selected

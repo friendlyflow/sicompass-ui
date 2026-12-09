@@ -61,6 +61,7 @@ hint-bspc-backspace = Bspc   Backspace
 hint-del-delete = Del    Verwijder
 hint-del-delete-fwd = Del    Verw. voor
 hint-f5-refresh = F5     Vernieuwen
+hint-ctrl-r-refresh = Ctrl+R Vernieuwen
 
 hint-m-meta = M      Meta
 hint-z-timeline = Z      Tijdlijn

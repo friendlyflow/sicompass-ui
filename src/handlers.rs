@@ -2863,12 +2863,16 @@ pub fn handle_enter_command(r: &mut AppRenderer) {
                 }
             };
             let cmd = r.provider_command_name.clone();
+            r.error_message.clear();
             crate::provider::execute_command(r, &cmd, &selection);
+            // A failure's reason, carried across the rebuild that clears it.
+            let failed = std::mem::take(&mut r.error_message);
 
             r.current_command = CommandPhase::None;
             r.coordinate = r.previous_coordinate;
             r.speak_mode_change(None);
             list::create_list_current_layer(r);
+            r.error_message = failed;
             r.list_index = r.current_id.last().unwrap_or(0);
             r.scroll_offset = 0;
             r.needs_redraw = true;
@@ -2911,17 +2915,24 @@ fn run_palette_command(r: &mut AppRenderer, cmd: String) {
     r.provider_command_name = cmd.clone();
     r.current_command = CommandPhase::Provider;
 
-    // Ask the provider to handle the command
+    // Only an error the command itself raises is a refusal, as in
+    // `apply_view_command_on`. One left over from an earlier key would send
+    // every command down the refusal branch below, which skips the refresh.
+    r.error_message.clear();
     let result = crate::provider::handle_command(r, &cmd, &element_key, element_type);
 
     if let Some(new_elem) = result {
         insert_returned_element(r, new_elem);
     } else if !r.error_message.is_empty() {
-        // Provider set an error
+        // The provider refused and said why. `create_list_current_layer`
+        // clears `error_message`, so the reason is carried across it, or `:`
+        // would look like it did nothing.
+        let refused = std::mem::take(&mut r.error_message);
         r.current_command = CommandPhase::None;
         r.coordinate = rest_coordinate(r);
         r.speak_mode_change(None);
         list::create_list_current_layer(r);
+        r.error_message = refused;
         r.needs_redraw = true;
     } else {
         // No result, no error → provider needs a secondary selection
@@ -16499,5 +16510,189 @@ mod field_tests {
         key(&mut f.r, Keycode::Colon, Mod::LCTRLMOD);
         assert_eq!(f.r.coordinate, Coordinate::Insert);
         assert_eq!(f.r.input_buffer, "hello wor");
+    }
+}
+
+/// A standing notice in the header (the "update available" banner) is not an
+/// error: it must not keep Enter in Insert or make the `:` commands look
+/// refused, as it did on a Mac with an update waiting.
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+    use sdl3::keyboard::{Keycode, Mod};
+    use sicompass_sdk::provider::Provider;
+    use std::sync::{Arc, Mutex};
+
+    const BANNER: &str = "Update available, Ctrl+U to install";
+
+    /// A provider with one switch, shown as its only row, a `:` command that
+    /// flips it, and no `commit_edit` of its own (as most providers).
+    struct Switch {
+        on: Arc<Mutex<bool>>,
+        /// What the second step of `open with` answers, and why it failed.
+        launch_error: Option<String>,
+        error: Option<String>,
+    }
+    impl Provider for Switch {
+        fn name(&self) -> &str {
+            "switch"
+        }
+        fn fetch(&mut self) -> Vec<FfonElement> {
+            let state = if *self.on.lock().unwrap() { "on" } else { "off" };
+            vec![FfonElement::new_str(format!("<input>{state}</input>"))]
+        }
+        fn commands(&self) -> Vec<String> {
+            vec!["flip".to_owned(), "open with".to_owned()]
+        }
+        fn handle_command(
+            &mut self,
+            cmd: &str,
+            _k: &str,
+            _t: i32,
+            _e: &mut String,
+        ) -> Option<FfonElement> {
+            if cmd == "flip" {
+                let mut on = self.on.lock().unwrap();
+                *on = !*on;
+            }
+            None
+        }
+        fn command_list_items(&self, cmd: &str) -> Vec<sicompass_sdk::provider::ListItem> {
+            if cmd != "open with" {
+                return Vec::new();
+            }
+            vec![sicompass_sdk::provider::ListItem {
+                label: "Editor".to_owned(),
+                data: "editor".to_owned(),
+            }]
+        }
+        fn execute_command(&mut self, _cmd: &str, _sel: &str) -> bool {
+            self.error = self.launch_error.clone();
+            self.error.is_none()
+        }
+        fn take_error(&mut self) -> Option<String> {
+            self.error.take()
+        }
+    }
+
+    fn switch_renderer(launch_error: Option<&str>) -> (AppRenderer, Arc<Mutex<bool>>) {
+        let on = Arc::new(Mutex::new(false));
+        let mut prov = Switch {
+            on: on.clone(),
+            launch_error: launch_error.map(str::to_owned),
+            error: None,
+        };
+        let mut root = FfonElement::new_obj("switch");
+        for child in prov.fetch() {
+            root.as_obj_mut().unwrap().push(child);
+        }
+        let mut r = AppRenderer::new();
+        r.ffon = vec![root];
+        r.current_id = {
+            let mut id = IdArray::new();
+            id.push(0);
+            id.push(0);
+            id
+        };
+        r.providers.push(Box::new(prov));
+        list::create_list_current_layer(&mut r);
+        (r, on)
+    }
+
+    fn key(r: &mut AppRenderer, k: Keycode, m: Mod) {
+        crate::shortcuts::dispatch_key(r, Some(k), m);
+    }
+
+    fn shown(r: &AppRenderer) -> Vec<FfonElement> {
+        r.ffon[0].as_obj().unwrap().children.clone()
+    }
+
+    /// `:`, then Enter on the command `name`.
+    fn run(r: &mut AppRenderer, name: &str) {
+        handle_colon(r);
+        assert_eq!(r.coordinate, Coordinate::Command);
+        r.list_index = r
+            .total_list
+            .iter()
+            .position(|it| it.nav_path.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("no command {name}"));
+        key(r, Keycode::Return, Mod::empty());
+    }
+
+    #[test]
+    fn enter_leaves_insert_with_a_notice_in_the_header() {
+        let (mut r, _) = switch_renderer(None);
+        r.notice_message = BANNER.to_owned();
+        handle_a(&mut r);
+        assert_eq!(r.coordinate, Coordinate::Insert);
+        key(&mut r, Keycode::Return, Mod::empty());
+        assert_eq!(r.coordinate, Coordinate::General, "Enter is not refused");
+        assert_eq!(r.header_message(), BANNER, "the banner stays shown");
+    }
+
+    #[test]
+    fn a_command_takes_effect_with_a_notice_in_the_header() {
+        let (mut r, on) = switch_renderer(None);
+        r.notice_message = BANNER.to_owned();
+        run(&mut r, "flip");
+        assert!(*on.lock().unwrap());
+        assert_eq!(r.coordinate, Coordinate::General);
+        assert_eq!(shown(&r), vec![FfonElement::new_str("<input>on</input>")]);
+    }
+
+    /// An error left over from an earlier key is not the command's refusal.
+    #[test]
+    fn a_command_takes_effect_past_an_old_error() {
+        let (mut r, _) = switch_renderer(None);
+        handle_colon(&mut r);
+        r.error_message = "an earlier key's error".to_owned();
+        r.list_index = 0;
+        key(&mut r, Keycode::Return, Mod::empty());
+        assert_eq!(shown(&r), vec![FfonElement::new_str("<input>on</input>")]);
+    }
+
+    /// The second step of a command (an application to open with) that fails
+    /// says why, instead of closing in silence.
+    #[test]
+    fn a_failed_second_step_says_why() {
+        let (mut r, _) = switch_renderer(Some("the application could not be started"));
+        run(&mut r, "open with");
+        assert_eq!(r.current_command, CommandPhase::Provider);
+        r.list_index = 0;
+        key(&mut r, Keycode::Return, Mod::empty());
+        assert_eq!(r.coordinate, Coordinate::General);
+        assert_eq!(r.error_message, "the application could not be started");
+    }
+
+    /// Ctrl+R refreshes as F5 does: a Mac keyboard's F5 never reaches the app.
+    #[test]
+    fn ctrl_r_refreshes() {
+        let (mut r, on) = switch_renderer(None);
+        *on.lock().unwrap() = true;
+        key(&mut r, Keycode::R, Mod::LCTRLMOD);
+        assert_eq!(shown(&r), vec![FfonElement::new_str("<input>on</input>")]);
+        *on.lock().unwrap() = false;
+        key(&mut r, Keycode::F5, Mod::empty());
+        assert_eq!(shown(&r), vec![FfonElement::new_str("<input>off</input>")]);
+    }
+
+    /// The notice is spoken once, and not again each time an error in front of
+    /// it clears.
+    #[test]
+    fn a_notice_is_spoken_once() {
+        let mut r = AppRenderer::new();
+        r.notice_message = BANNER.to_owned();
+        r.announce_error_if_new();
+        assert!(r.pending_announcement.take().unwrap().starts_with(BANNER));
+        r.announce_error_if_new();
+        assert_eq!(r.pending_announcement, None);
+        r.error_message = "refused".to_owned();
+        r.announce_error_if_new();
+        assert!(r.pending_announcement.take().unwrap().starts_with("refused"));
+        assert_eq!(r.header_message(), "refused");
+        r.error_message.clear();
+        r.announce_error_if_new();
+        assert_eq!(r.pending_announcement, None);
+        assert_eq!(r.header_message(), BANNER);
     }
 }

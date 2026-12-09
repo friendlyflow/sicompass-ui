@@ -2714,7 +2714,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         is_available: update_pending,
         handle: handlers::handle_apply_update,
     },
-    // ---- F5 (refresh) ----------------------------------------------------
+    // ---- F5 / Ctrl+R (refresh) ------------------------------------------
     Shortcut {
         key: Keycode::F5,
         key2: None,
@@ -2725,13 +2725,15 @@ pub static SHORTCUTS: &[Shortcut] = &[
         is_available: always,
         handle: handlers::handle_f5,
     },
+    // A Mac keyboard's F5 is a system key (backlight, Dictation) that never
+    // reaches the app without Fn, so refresh has a second key everywhere.
     Shortcut {
-        key: Keycode::F5,
+        key: Keycode::R,
         key2: None,
-        ctrl: false,
+        ctrl: true,
         shift: false,
         modes: &[Coordinate::General],
-        label: "F5     Refresh",
+        label: "Ctrl+R Refresh",
         is_available: always,
         handle: handlers::handle_f5,
     },

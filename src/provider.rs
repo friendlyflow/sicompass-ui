@@ -914,6 +914,10 @@ pub fn execute_command(renderer: &mut AppRenderer, command: &str, selected_item:
         .unwrap_or(false);
     if ok {
         push_provider_descriptor_if_present(renderer, idx);
+    } else if let Some(err) = renderer.providers.get_mut(idx).and_then(|p| p.take_error()) {
+        // Why it failed ("the application could not be started"), for the
+        // header. Without it the second step of a command fails in silence.
+        renderer.error_message = err;
     }
     ok
 }

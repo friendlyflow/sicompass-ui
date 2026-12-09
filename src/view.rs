@@ -623,8 +623,8 @@ pub fn main_loop(app: &mut AppState) {
         // ---- Drain updater events + refresh "update available" banner ------
         // Hot-reload events run between frames so no provider call is in
         // flight when we drop the old library and load the new one.
-        // FUTURE NOTIFICATION SYSTEM: the banner write inside this call is
-        // interim.
+        // FUTURE NOTIFICATION SYSTEM: the banner goes to `notice_message`,
+        // which the header shows while there is no error.
         {
             let hooks =
                 std::mem::replace(&mut app.renderer.hooks, Box::new(crate::registry::NoHooks));
@@ -1348,7 +1348,7 @@ fn update_view(app: &mut AppState) {
             crate::pointer::Rect::new(0.0, scroll_clip_y, win_w, (win_h - scroll_clip_y).max(0.0)),
             crate::pointer::Hit::Page,
         );
-        let error_msg = app.renderer.error_message.clone();
+        let error_msg = app.renderer.header_message().to_owned();
 
         // Begin render passes
         let fr = match app.font_renderer.as_mut() {
@@ -1801,7 +1801,7 @@ fn update_view(app: &mut AppState) {
                 .as_mut()
                 .unwrap()
                 .prepare_text_for_rendering(&header, text_x, header_baseline, scale, p.text);
-            let error_msg = app.renderer.error_message.clone();
+            let error_msg = app.renderer.header_message().to_owned();
             if !error_msg.is_empty() {
                 let fr = app.font_renderer.as_mut().unwrap();
                 let err_x = text_x + (header.len() as f32 * fr.get_width_em(scale)) + 10.0;
@@ -1985,7 +1985,7 @@ fn update_view(app: &mut AppState) {
     // Where the search caret ends up once the line has been windowed. Filled
     // in by the search-line draw below, read by the caret block after it.
     let mut search_caret_x: Option<f32> = None;
-    let error_msg = app.renderer.error_message.clone();
+    let error_msg = app.renderer.header_message().to_owned();
 
     // ---- Parent element snapshot -------------------------------------------
     // Always present (empty at root level), so list items are consistently
