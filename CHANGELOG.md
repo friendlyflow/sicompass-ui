@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.12
+
+Needs sicompass-sdk 0.9.21 (plugin protocol 1.8).
+
+- The "update available" banner no longer stops Enter, the colon commands and the refresh. It was kept as an error, which every key reads as a program refusing, so Enter stayed in insert mode and a file browser command such as show/hide properties changed nothing until the next refresh, on a computer with an update waiting. The banner has a slot of its own, `notice_message`, shown in the header while there is no error and spoken once.
+- A colon command ignores an error left over from an earlier key. A command a program refuses, and an application that cannot open a file, now say why in the header instead of closing in silence.
+- Ctrl+R refreshes like F5, in every mode F5 works in. On a Mac keyboard F5 is a system key that never reaches the window.
+
 ## 0.2.11
 
 Needs sicompass-sdk 0.9.20 (plugin protocol 1.8).

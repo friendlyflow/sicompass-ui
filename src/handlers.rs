@@ -16538,7 +16538,11 @@ mod notice_tests {
             "switch"
         }
         fn fetch(&mut self) -> Vec<FfonElement> {
-            let state = if *self.on.lock().unwrap() { "on" } else { "off" };
+            let state = if *self.on.lock().unwrap() {
+                "on"
+            } else {
+                "off"
+            };
             vec![FfonElement::new_str(format!("<input>{state}</input>"))]
         }
         fn commands(&self) -> Vec<String> {
@@ -16688,7 +16692,12 @@ mod notice_tests {
         assert_eq!(r.pending_announcement, None);
         r.error_message = "refused".to_owned();
         r.announce_error_if_new();
-        assert!(r.pending_announcement.take().unwrap().starts_with("refused"));
+        assert!(
+            r.pending_announcement
+                .take()
+                .unwrap()
+                .starts_with("refused")
+        );
         assert_eq!(r.header_message(), "refused");
         r.error_message.clear();
         r.announce_error_if_new();
