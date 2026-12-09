@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.13
+
+Needs sicompass-sdk 0.9.21 (plugin protocol 1.8).
+
+- Enter on a Ctrl+F result reaches the file on Windows. The file browser gives a Windows path there (`C:\Users\...`), and the renderer split a result only at `/`, so it went nowhere. A drive or network path now splits at `\` as well, and a file at the top of a drive keeps its drive.
+- The tests compile on Windows.
+
 ## 0.2.12
 
 Needs sicompass-sdk 0.9.21 (plugin protocol 1.8).
