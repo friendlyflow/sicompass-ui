@@ -33,6 +33,7 @@ pub mod boxes;
 pub mod canvas;
 pub mod caret;
 pub mod checkmark;
+pub mod color;
 pub mod events;
 pub mod fonts;
 pub mod handlers;

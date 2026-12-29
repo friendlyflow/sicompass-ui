@@ -3,6 +3,7 @@
 //! Mirrors `rectangle.c` / `rectangle.h` from the C source.
 
 use crate::app_state::SiError;
+use crate::color::to_linear;
 use crate::render;
 use crate::shaders;
 use ash::vk;
@@ -34,7 +35,7 @@ fn warn_rect_overflow() {
 #[repr(C)]
 pub struct RectVertex {
     pub pos: [f32; 2],           // screen-space pixel position
-    pub color: [f32; 4],         // RGBA
+    pub color: [f32; 4],         // linear RGBA
     pub corner_radius: [f32; 2], // x=radius, y=unused
     pub rect_size: [f32; 2],     // width, height
     /// This corner in the rectangle's own space, (0, 0) at its top left. The shape is
@@ -42,8 +43,8 @@ pub struct RectVertex {
     pub local: [f32; 2],
 }
 
-/// `0xRRGGBBAA` as the shader's RGBA floats.
-fn rgba(color: u32) -> [f32; 4] {
+/// `0xRRGGBBAA` as floats, still sRGB. The shaders take [`to_linear`] instead.
+pub(crate) fn rgba(color: u32) -> [f32; 4] {
     [
         ((color >> 24) & 0xFF) as f32 / 255.0,
         ((color >> 16) & 0xFF) as f32 / 255.0,
@@ -279,7 +280,13 @@ impl RectangleRenderer {
         ]
         .map(|p| xf.transform_point2(glam::Vec2::from(p)).to_array());
         let locals = [[0.0, 0.0], [width, 0.0], [width, height], [0.0, height]];
-        self.push_quad(corners, locals, rgba(color), [max_r, 0.0], [width, height]);
+        self.push_quad(
+            corners,
+            locals,
+            to_linear(color),
+            [max_r, 0.0],
+            [width, height],
+        );
     }
 
     /// Push the two triangles of the quad `corners` (clockwise from the top left),
@@ -322,7 +329,7 @@ impl RectangleRenderer {
             warn_rect_overflow();
             return;
         }
-        let col = rgba(color);
+        let col = to_linear(color);
 
         // Scale from 24×24 Heroicons viewbox to actual size
         let s = size / 24.0;
@@ -348,7 +355,7 @@ impl RectangleRenderer {
     /// control icons as strokes.
     pub fn prepare_line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, thickness: f32, color: u32) {
         if let Some(corners) = stroke_corners([x0, y0], [x1, y1], thickness * 0.5) {
-            self.push_stroke(corners, rgba(color));
+            self.push_stroke(corners, to_linear(color));
         }
     }
 

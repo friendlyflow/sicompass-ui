@@ -585,7 +585,7 @@ struct ColorAtlasSetup<'a> {
 }
 
 /// Rasterize color glyph `cp` (emoji) into the RGBA `atlas_data`, converting
-/// FreeType's premultiplied BGRA to premultiplied RGBA. Metrics are scaled by
+/// FreeType's premultiplied BGRA to RGBA premultiplied in linear light. Metrics are scaled by
 /// `strike_scale` into the monochrome raster space so emoji compose with the
 /// same `* scale` math as text. Returns `None` if the face lacks the glyph,
 /// has no bitmap, or the atlas is full.
@@ -642,10 +642,8 @@ unsafe fn rasterize_color_glyph(
                 let src = bmp.buffer.add(src_base + (col * 4) as usize);
                 let (b, g, r, a) = (*src, *src.add(1), *src.add(2), *src.add(3));
                 let di = (*pen_y + row) as usize * stride + (*pen_x + col) as usize * 4;
-                atlas_data[di] = r;
-                atlas_data[di + 1] = g;
-                atlas_data[di + 2] = b;
-                atlas_data[di + 3] = a;
+                atlas_data[di..di + 4]
+                    .copy_from_slice(&crate::color::premultiply_in_linear([r, g, b, a]));
             }
         }
 
@@ -741,7 +739,7 @@ impl ColorAtlas {
                 crate::render::ImageSpec {
                     width: atlas_size,
                     height: atlas_size,
-                    format: vk::Format::R8G8B8A8_UNORM,
+                    format: vk::Format::R8G8B8A8_SRGB,
                     tiling: vk::ImageTiling::OPTIMAL,
                     usage: vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED,
                     properties: vk::MemoryPropertyFlags::DEVICE_LOCAL,
@@ -777,7 +775,7 @@ impl ColorAtlas {
             let view_info = vk::ImageViewCreateInfo::default()
                 .image(image)
                 .view_type(vk::ImageViewType::TYPE_2D)
-                .format(vk::Format::R8G8B8A8_UNORM)
+                .format(vk::Format::R8G8B8A8_SRGB)
                 .subresource_range(
                     vk::ImageSubresourceRange::default()
                         .aspect_mask(vk::ImageAspectFlags::COLOR)
@@ -1928,9 +1926,7 @@ impl FontRenderer {
         opacity: f32,
         xf: glam::Affine2,
     ) {
-        let r = ((color >> 24) & 0xFF) as f32 / 255.0;
-        let g = ((color >> 16) & 0xFF) as f32 / 255.0;
-        let b = ((color >> 8) & 0xFF) as f32 / 255.0;
+        let [r, g, b, _] = crate::color::to_linear(color);
         let col = [r, g, b, opacity.clamp(0.0, 1.0)];
         let identity = xf == glam::Affine2::IDENTITY;
 

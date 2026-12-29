@@ -174,14 +174,9 @@ pub fn sprite_uv(src: Option<[f32; 4]>, size: (u32, u32), flip_x: bool) -> [f32;
     }
 }
 
-/// A colour as the renderers take a tint: RGBA, 0 to 1.
+/// A colour as the renderers take a tint: linear RGBA, 0 to 1.
 fn tint(color: u32) -> [f32; 4] {
-    [
-        ((color >> 24) & 0xFF) as f32 / 255.0,
-        ((color >> 16) & 0xFF) as f32 / 255.0,
-        ((color >> 8) & 0xFF) as f32 / 255.0,
-        (color & 0xFF) as f32 / 255.0,
-    ]
+    crate::color::to_linear(color)
 }
 
 /// A sprite's pixels, uploaded the first time it is drawn.

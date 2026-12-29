@@ -4493,14 +4493,9 @@ fn render_scroll_search_full(
     }
 }
 
-/// Convert a packed 0xRRGGBBAA color to `[r, g, b, a]` floats in 0.0..=1.0.
+/// A packed 0xRRGGBBAA color as the linear `[r, g, b, a]` the clear colour takes.
 fn rgba_u32_to_f32(c: u32) -> [f32; 4] {
-    [
-        ((c >> 24) & 0xFF) as f32 / 255.0,
-        ((c >> 16) & 0xFF) as f32 / 255.0,
-        ((c >> 8) & 0xFF) as f32 / 255.0,
-        (c & 0xFF) as f32 / 255.0,
-    ]
+    crate::color::to_linear(c)
 }
 
 /// Build the header status line (mirrors C updateView header format).

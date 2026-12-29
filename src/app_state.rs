@@ -223,9 +223,10 @@ pub struct ColorPalette {
 pub const PALETTE_DARK: ColorPalette = ColorPalette {
     background: 0x000000FF,
     text: 0xFFFFFFFF,
-    header_sep: 0x333333FF,
-    selected: 0x2D4A28FF,
-    ext_search: 0x696969FF,
+    header_sep: 0x7C7C7CFF,
+    selected: 0x75936EFF,
+    ext_search: 0xACACACFF,
+    // The button background in `style::DEFAULT_CSS`: in-element mode compares them.
     scroll_search: 0x264F78FF,
     error: 0xFF0000FF,
 };
