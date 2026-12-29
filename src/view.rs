@@ -33,6 +33,69 @@ pub(crate) fn manual_on_screen(r: &AppRenderer) -> bool {
     }
 }
 
+/// The active provider's `tick` had news: re-read its directory and rebuild the list, with
+/// the cursor on the row it was on, or the one that took its place.
+pub fn refresh_after_tick(r: &mut AppRenderer) {
+    // Errors are drained after the rebuild below, not here:
+    // `create_list_current_layer` clears the header, so an error
+    // drained first never reached the screen or the screen reader.
+    // Detect whether the cursor is parked on a terminal/chat-style
+    // `<input></input>` slot. Streaming output (e.g. `ls` results) shifts
+    // the trailing input slot's index in the rebuilt FFON; without this
+    // snap, the cursor would silently drift onto an output line.
+    // The terminal/claude `+i` live input slot is an Obj; recognise it
+    // only when the active provider actually exposes such a slot.
+    let on_live_input_provider = matches!(
+        crate::provider::get_active_provider_ref(r).map(|p| p.name()),
+        Some("terminal") | Some("claude")
+    );
+    let was_on_input = sicompass_sdk::ffon::get_ffon_at_id(&r.ffon, &r.current_id)
+        .and_then(|arr| {
+            let idx = r.current_id.last()?;
+            match arr.get(idx)? {
+                sicompass_sdk::ffon::FfonElement::Str(s) if s.ends_with("<input></input>") => {
+                    Some(())
+                }
+                sicompass_sdk::ffon::FfonElement::Obj(o)
+                    if on_live_input_provider && sicompass_sdk::tags::has_input(&o.key) =>
+                {
+                    Some(())
+                }
+                _ => None,
+            }
+        })
+        .is_some();
+
+    let row = crate::list::CursorRow::of(r);
+    crate::provider::refresh_current_directory(r);
+
+    if was_on_input
+        && let Some(arr) = sicompass_sdk::ffon::get_ffon_at_id(&r.ffon, &r.current_id)
+        && let Some(idx) = arr.iter().rposition(|e| match e {
+            sicompass_sdk::ffon::FfonElement::Str(s) => s.ends_with("<input></input>"),
+            sicompass_sdk::ffon::FfonElement::Obj(o) => {
+                on_live_input_provider && sicompass_sdk::tags::has_input(&o.key)
+            }
+        })
+    {
+        r.current_id.set_last(idx);
+        r.scroll_offset = -1;
+    }
+    // Rebuild the rendered list from the updated ffon tree — same as
+    // what handlers.rs does after notify_button_pressed. Not while the
+    // beginner's manual is on screen: its rows are not the provider's,
+    // and rebuilding them would put the reader back on its first line.
+    if !manual_on_screen(r) {
+        crate::list::create_list_current_layer(r);
+        r.sync_list_index_from_current_id();
+        if let Some(row) = row.filter(|_| !was_on_input && !is_insert_mode(r.coordinate)) {
+            row.follow(r);
+        }
+    }
+    crate::events::drain_provider_errors(r);
+    r.needs_redraw = true;
+}
+
 /// Act on the active provider's `needs_refresh` signal: re-read its directory,
 /// rebuild the list and put the cursor back on the row it was on.
 ///
@@ -41,7 +104,7 @@ pub(crate) fn manual_on_screen(r: &AppRenderer) -> bool {
 /// while the user types (the caret must not jump mid-typing) or while the
 /// beginner's manual is on screen ([`manual_on_screen`]). The flag stays set
 /// then, so the refresh runs as soon as the user is back.
-pub(crate) fn drain_needs_refresh(r: &mut AppRenderer) {
+pub fn drain_needs_refresh(r: &mut AppRenderer) {
     if is_insert_mode(r.coordinate) || manual_on_screen(r) {
         return;
     }
@@ -56,6 +119,7 @@ pub(crate) fn drain_needs_refresh(r: &mut AppRenderer) {
     }
     // Save the current list-item label so we can restore the cursor after rebuild.
     let saved_label = r.current_list_item().map(|it| it.label.clone());
+    let row = crate::list::CursorRow::of(r);
 
     // Clear flag before rebuild so a signal that arrives *during*
     // rebuild (e.g. IDLE push arriving mid-frame) is preserved.
@@ -65,6 +129,7 @@ pub(crate) fn drain_needs_refresh(r: &mut AppRenderer) {
         p.clear_needs_refresh();
     }
     crate::provider::refresh_current_directory(r);
+    crate::provider::refresh_parent_row(r);
     crate::list::create_list_current_layer(r);
     // After the rebuild, which clears the header (see the tick path).
     crate::events::drain_provider_errors(r);
@@ -78,6 +143,9 @@ pub(crate) fn drain_needs_refresh(r: &mut AppRenderer) {
             }
         } else {
             r.sync_list_index_from_current_id();
+            if let Some(row) = row {
+                row.follow(r);
+            }
         }
     } else {
         r.sync_list_index_from_current_id();
@@ -695,67 +763,7 @@ pub fn main_loop(app: &mut AppState) {
             app._video.text_input().stop(&app.window);
         }
         if active_tick_update {
-            // Errors are drained after the rebuild below, not here:
-            // `create_list_current_layer` clears the header, so an error
-            // drained first never reached the screen or the screen reader.
-            // Detect whether the cursor is parked on a terminal/chat-style
-            // `<input></input>` slot. Streaming output (e.g. `ls` results) shifts
-            // the trailing input slot's index in the rebuilt FFON; without this
-            // snap, the cursor would silently drift onto an output line.
-            // The terminal/claude `+i` live input slot is an Obj; recognise it
-            // only when the active provider actually exposes such a slot.
-            let on_live_input_provider = matches!(
-                crate::provider::get_active_provider_ref(&app.renderer).map(|p| p.name()),
-                Some("terminal") | Some("claude")
-            );
-            let was_on_input =
-                sicompass_sdk::ffon::get_ffon_at_id(&app.renderer.ffon, &app.renderer.current_id)
-                    .and_then(|arr| {
-                        let idx = app.renderer.current_id.last()?;
-                        match arr.get(idx)? {
-                            sicompass_sdk::ffon::FfonElement::Str(s)
-                                if s.ends_with("<input></input>") =>
-                            {
-                                Some(())
-                            }
-                            sicompass_sdk::ffon::FfonElement::Obj(o)
-                                if on_live_input_provider
-                                    && sicompass_sdk::tags::has_input(&o.key) =>
-                            {
-                                Some(())
-                            }
-                            _ => None,
-                        }
-                    })
-                    .is_some();
-
-            crate::provider::refresh_current_directory(&mut app.renderer);
-
-            if was_on_input
-                && let Some(arr) = sicompass_sdk::ffon::get_ffon_at_id(
-                    &app.renderer.ffon,
-                    &app.renderer.current_id,
-                )
-                && let Some(idx) = arr.iter().rposition(|e| match e {
-                    sicompass_sdk::ffon::FfonElement::Str(s) => s.ends_with("<input></input>"),
-                    sicompass_sdk::ffon::FfonElement::Obj(o) => {
-                        on_live_input_provider && sicompass_sdk::tags::has_input(&o.key)
-                    }
-                })
-            {
-                app.renderer.current_id.set_last(idx);
-                app.renderer.scroll_offset = -1;
-            }
-            // Rebuild the rendered list from the updated ffon tree — same as
-            // what handlers.rs does after notify_button_pressed. Not while the
-            // beginner's manual is on screen: its rows are not the provider's,
-            // and rebuilding them would put the reader back on its first line.
-            if !manual_on_screen(&app.renderer) {
-                crate::list::create_list_current_layer(&mut app.renderer);
-                app.renderer.sync_list_index_from_current_id();
-            }
-            crate::events::drain_provider_errors(&mut app.renderer);
-            app.renderer.needs_redraw = true;
+            refresh_after_tick(&mut app.renderer);
         }
 
         // ---- Honour provider-requested cursor moves -------------------------

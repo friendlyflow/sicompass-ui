@@ -1708,6 +1708,8 @@ impl AppRenderer {
         // Rebuild the saved provider's FFON tree at full depth so a deep
         // `current_id` still resolves into it (see `deep_rebuild_provider_tree`).
         let mut current_id = current_id;
+        // How many segments of the path were levels to walk down, once walked.
+        let mut path_levels = None;
         if let Some(provider_idx) = current_id.get(0)
             && provider_idx < self.providers.len()
             && provider_idx < self.ffon.len()
@@ -1716,6 +1718,7 @@ impl AppRenderer {
         {
             let (rows, levels) =
                 self.deep_rebuild_provider_tree(provider_idx, provider_path, current_id.depth());
+            path_levels = levels;
             // Walk down by name, not by the saved row numbers. The descent
             // found each folder by its name; the saved numbers are where
             // those rows were when the tab was saved. A folder that gained
@@ -1807,6 +1810,23 @@ impl AppRenderer {
                 }
             } else if current_id.depth() <= 2 {
                 self.providers[pi].set_current_path("/");
+            } else if let Some(dropped) = path_levels
+                .and_then(|n| n.checked_sub(current_id.depth() - 2))
+                .filter(|n| *n > 0)
+            {
+                // Between the two: the walk down stopped part way, at a level that is
+                // still loading (the Store's programs after a restart) or no longer
+                // has the row. Every level above was fetched at its own prefix of the
+                // path, so the prefix of the level the cursor is on is that level's
+                // path, in the provider's words. Left at the full path, the next
+                // refresh put the rows of the level below in this one's place, and
+                // after Left this one's in the place of the level above.
+                let mut kept = provider_path.trim_end_matches('/');
+                for _ in 0..dropped {
+                    kept = kept.rfind('/').map_or("", |i| &kept[..i]);
+                }
+                let kept = if kept.is_empty() { "/" } else { kept };
+                self.providers[pi].set_current_path(kept);
             }
         }
         if let Some(parent_slice) = sicompass_sdk::ffon::get_ffon_at_id(&self.ffon, &current_id) {
@@ -2637,13 +2657,14 @@ impl Drop for AppState {
 // Tests
 // ---------------------------------------------------------------------------
 
-/// Serializes every test that touches the process-global Fluent localizer.
+/// Serializes the unit tests that set the process-global Fluent localizer to English
+/// or read it.
 ///
 /// `localize::set_locale` is process-wide and cargo runs a crate's tests in
-/// parallel threads of **one** process, so a test switching to `nl-BE` is visible
-/// to every other test for as long as it holds it. Anything that either sets the
-/// locale or asserts on localized output has to take this first, or it will fail
-/// once in a while for a reason that has nothing to do with what it is testing.
+/// parallel threads of **one** process, so a test switching to `nl-BE` would be
+/// visible to every other test, and most of those read a text without taking this.
+/// So a test that switches to another language does not go here: it goes in
+/// `tests/languages.rs`, which is a process of its own and checks that.
 ///
 /// Poison is deliberately ignored: a panicking test has already failed, and
 /// letting it poison the mutex would fail every later locale test too and bury
@@ -2710,10 +2731,75 @@ mod tests {
     use super::*;
     use std::sync::{Mutex, OnceLock};
 
-    // The display_label / speak_tab_change tests mutate the global active
-    // locale; serialize them to avoid racing other tests in the binary.
+    // English only: a test that switches the language goes in `tests/languages.rs`.
     fn locale_test_lock() -> std::sync::MutexGuard<'static, ()> {
         crate::app_state::locale_test_lock()
+    }
+
+    // --- Restoring a tab ---
+
+    /// A list that is loaded in the background: one line until it is there. Its levels
+    /// are `/list` and `/list/entry`, and every row says which level it is of.
+    struct Loads {
+        path: String,
+        loaded: bool,
+    }
+    impl Provider for Loads {
+        fn name(&self) -> &str {
+            "loads"
+        }
+        fn fetch(&mut self) -> Vec<FfonElement> {
+            match self.path.as_str() {
+                "/" => vec![FfonElement::new_obj("list")],
+                _ if !self.loaded => vec![FfonElement::new_str("loading")],
+                "/list" => vec![FfonElement::new_obj("other"), FfonElement::new_obj("entry")],
+                _ => vec![
+                    FfonElement::new_str("inside"),
+                    FfonElement::new_str("inside"),
+                ],
+            }
+        }
+        fn push_path(&mut self, s: &str) {
+            self.path = format!("{}/{s}", self.path.trim_end_matches('/'));
+        }
+        fn pop_path(&mut self) {
+            let i = self.path.rfind('/').unwrap_or(0);
+            self.path.truncate(i.max(1));
+        }
+        fn current_path(&self) -> &str {
+            &self.path
+        }
+        fn set_current_path(&mut self, path: &str) {
+            self.path = path.to_owned();
+        }
+    }
+
+    /// A tab saved inside an entry of a list that is still loading when it is restored.
+    /// The cursor stops at the loading line, and so must the path: left inside the entry,
+    /// the entry's rows took the place of the list once it was there.
+    #[test]
+    fn a_restore_that_stops_at_a_loading_list_leaves_the_path_there() {
+        let mut r = AppRenderer::new();
+        let path = "/".to_owned();
+        let loads = Loads {
+            path,
+            loaded: false,
+        };
+        crate::registry::register_provider(&mut r, Box::new(loads));
+        let mut saved = IdArray::new();
+        for i in [0, 0, 1, 1] {
+            saved.push(i);
+        }
+        r.rebuild_and_clamp("/list/entry", saved.clone());
+        assert_eq!(r.current_id.as_slice(), &[0, 0, 0]);
+        assert_eq!(r.providers[0].current_path(), "/list");
+
+        // Loaded in time, it goes all the way in, as before.
+        let path = "/".to_owned();
+        r.providers[0] = Box::new(Loads { path, loaded: true });
+        r.rebuild_and_clamp("/list/entry", saved);
+        assert_eq!(r.current_id.as_slice(), &[0, 0, 1, 1]);
+        assert_eq!(r.providers[0].current_path(), "/list/entry");
     }
 
     // --- Custom titlebar button geometry ---
@@ -2800,41 +2886,6 @@ mod tests {
         sicompass_sdk::localize::set_locale("en-US");
     }
 
-    #[test]
-    fn coordinate_display_label_translates_to_belgian_locales() {
-        let _g = locale_test_lock();
-
-        sicompass_sdk::localize::set_locale("nl-BE");
-        assert_eq!(Coordinate::General.display_label(), "algemene modus");
-        assert_eq!(Coordinate::Insert.display_label(), "invoegmodus");
-
-        sicompass_sdk::localize::set_locale("fr-BE");
-        assert_eq!(Coordinate::General.display_label(), "mode général");
-        assert_eq!(Coordinate::Insert.display_label(), "mode insertion");
-
-        sicompass_sdk::localize::set_locale("de-BE");
-        assert_eq!(Coordinate::General.display_label(), "allgemeiner Modus");
-        assert_eq!(Coordinate::Insert.display_label(), "Einfügemodus");
-
-        sicompass_sdk::localize::set_locale("en-US");
-    }
-
-    #[test]
-    fn speak_tab_change_uses_translated_template() {
-        let _g = locale_test_lock();
-        let mut r = AppRenderer::new();
-        sicompass_sdk::localize::set_locale("nl-BE");
-        r.speak_tab_change("bestandsverkenner");
-        // Strip parity sentinel (zero-width space) before asserting.
-        let ann = r.pending_announcement.as_ref().expect("ann set");
-        let ann = ann.trim_end_matches('\u{200B}');
-        assert!(
-            ann.starts_with("tabblad ") && ann.contains(": bestandsverkenner"),
-            "nl-BE tab announcement should use 'tabblad' template, got: {ann:?}"
-        );
-        sicompass_sdk::localize::set_locale("en-US");
-    }
-
     // --- The colon-command family: base(), gates, labels ---
 
     #[test]
@@ -2886,31 +2937,6 @@ mod tests {
             seen.push(c);
         }
         assert_eq!(Coordinate::ALL.len(), 19);
-    }
-
-    #[test]
-    fn every_mode_has_a_translation_in_every_bundle() {
-        let _g = locale_test_lock();
-        crate::shortcuts::register_translations();
-        for locale in ["en-US", "nl-BE", "fr-BE", "de-BE"] {
-            sicompass_sdk::localize::set_locale(locale);
-            for c in Coordinate::ALL {
-                let label = c.display_label();
-                // `display_label` falls back to the English `as_str` literal
-                // when the key is missing, so compare against the fallback: a
-                // non-English bundle that still returns it has no entry.
-                if locale != "en-US" {
-                    assert_ne!(
-                        label,
-                        c.as_str(),
-                        "{c:?} has no {locale} translation (add the mode-* key \
-                         to all four bundles)"
-                    );
-                }
-                assert!(!label.is_empty(), "{c:?} in {locale}");
-            }
-        }
-        sicompass_sdk::localize::set_locale("en-US");
     }
 
     #[test]

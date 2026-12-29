@@ -180,6 +180,9 @@ instead, or split into separate sentences.
 
 - `cargo test`. Tests that open an SDL window need a display: use
   `xvfb-run -a cargo test` on a headless machine, as CI does.
+- A test that switches the language goes in `tests/languages.rs`, a process of
+  its own: `set_locale` holds for the whole process, and the unit tests read
+  their texts in parallel. That file fails when a unit test does it.
 - `cargo clippy --all-targets`. Lints carried over from the workspace are not
   denied yet, so do not add new ones.
 - After implementing changes, always run the tests before finishing. When

@@ -3144,6 +3144,7 @@ pub fn handle_enter_general(r: &mut AppRenderer) {
         FfonElement::Str(s) => s.clone(),
         FfonElement::Obj(o) => o.key.clone(),
     }) {
+        let row = list::CursorRow::of(r);
         crate::provider::notify_button_pressed(r);
         // A web-browser URL-history row starts a page load and arms the
         // provider's "enter the content" request. That request is applied later
@@ -3164,6 +3165,9 @@ pub fn handle_enter_general(r: &mut AppRenderer) {
             r.error_message = button_error;
         }
         r.list_index = r.current_id.last().unwrap_or(0);
+        if let Some(row) = row {
+            row.follow(r);
+        }
         r.needs_redraw = true;
         return;
     }

@@ -237,6 +237,35 @@ pub fn refresh_current_directory(renderer: &mut AppRenderer) {
     }
 }
 
+/// Re-read the row the cursor is inside, which the header shows above the list, from a
+/// provider that says how it reads now ([`Provider::fetch_subtree_parent_key`]). The
+/// Store's rows carry their state ("notes, not installed"), so an install makes the one
+/// above the entry wrong while the user is in it.
+///
+/// Only where each segment of the path is a level, so the provider means that same row.
+pub fn refresh_parent_row(renderer: &mut AppRenderer) {
+    let depth = renderer.current_id.depth();
+    let Some(provider) = get_active_provider(renderer) else {
+        return;
+    };
+    let path = provider.current_path();
+    let segments = path.split('/').filter(|s| !s.is_empty()).count();
+    if depth < 3 || provider.path_is_filesystem() || segments + 2 != depth {
+        return;
+    }
+    let Some(key) = provider.fetch_subtree_parent_key() else {
+        return;
+    };
+    let mut parent = renderer.current_id.clone();
+    parent.pop();
+    let row = parent.last().unwrap_or(0);
+    if let Some(sicompass_sdk::ffon::FfonElement::Obj(obj)) =
+        get_ffon_at_id_mut(&mut renderer.ffon, &parent).and_then(|rows| rows.get_mut(row))
+    {
+        obj.key = key;
+    }
+}
+
 /// Re-fetch the active provider and replace only the `<button>` rows trailing
 /// its root, keeping child 0 and its whole subtree verbatim. Never moves the
 /// cursor.
@@ -1835,6 +1864,8 @@ mod tests {
         fs: bool,
         /// Why the last call failed, for `take_error`.
         error: Option<String>,
+        /// How the row the user is inside reads now.
+        parent_key: Option<String>,
     }
 
     impl MockProvider {
@@ -1857,6 +1888,7 @@ mod tests {
                 last_command: None,
                 fs: false,
                 error: None,
+                parent_key: None,
             }
         }
     }
@@ -1913,6 +1945,9 @@ mod tests {
         fn take_error(&mut self) -> Option<String> {
             self.error.take()
         }
+        fn fetch_subtree_parent_key(&mut self) -> Option<String> {
+            self.parent_key.clone()
+        }
         fn commands(&self) -> Vec<String> {
             self.cmds.clone()
         }
@@ -1967,6 +2002,43 @@ mod tests {
         // Change to index 1 (even if no provider there)
         r.current_id.set_last(1);
         assert_eq!(active_provider_index(&r), Some(1));
+    }
+
+    // --- refresh_parent_row ---
+
+    /// The key of `list`'s one row, after a refresh with the cursor inside it, at `path`.
+    fn parent_row_after(path: &str, fs: bool, now: Option<&str>) -> String {
+        let mut row = FfonElement::new_obj("notes, not installed");
+        row.as_obj_mut().unwrap().push(FfonElement::new_str("x"));
+        let mut list = FfonElement::new_obj("programs");
+        list.as_obj_mut().unwrap().push(row);
+        let mut p = MockProvider::new("store", vec![list]);
+        p.path = path.to_owned();
+        p.fs = fs;
+        p.parent_key = now.map(str::to_owned);
+        let mut r = make_renderer_with_provider(p);
+        for i in [0, 0, 0] {
+            r.current_id.push(i);
+        }
+        refresh_parent_row(&mut r);
+        let programs = &r.ffon[0].as_obj().unwrap().children[0].as_obj().unwrap();
+        assert_eq!(programs.key, "programs", "only the row itself");
+        let row = programs.children[0].as_obj().unwrap();
+        assert_eq!(row.children.len(), 1, "its rows stay");
+        row.key.clone()
+    }
+
+    #[test]
+    fn the_row_the_user_is_inside_follows_its_provider() {
+        let old = "notes, not installed";
+        let new = "notes, installed";
+        let inside = "/programs/notes, not installed";
+        assert_eq!(parent_row_after(inside, false, Some(new)), new);
+        // A provider that does not say keeps the row as it is.
+        assert_eq!(parent_row_after(inside, false, None), old);
+        // So does a path that is not at the cursor's level, and a folder's.
+        assert_eq!(parent_row_after("/programs", false, Some(new)), old);
+        assert_eq!(parent_row_after(inside, true, Some(new)), old);
     }
 
     // --- get_active_provider_ref ---

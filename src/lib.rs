@@ -63,6 +63,8 @@ pub mod video;
 #[cfg(test)]
 mod canvas_tests;
 #[cfg(test)]
+mod cursor_row_tests;
+#[cfg(test)]
 mod launcher_mode_tests;
 #[cfg(test)]
 mod pointer_tests;

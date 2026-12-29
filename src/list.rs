@@ -1283,6 +1283,72 @@ pub fn parent_line_text(r: &AppRenderer) -> String {
     }
 }
 
+/// The row the cursor is on and the nearest ones above it, kept across a refresh of the
+/// list, so the cursor can follow a row that was replaced by another.
+///
+/// A program the Store installs is the case: its button becomes "Working on it", and that
+/// becomes the uninstall button, under a new first line that says what happened. By its
+/// number the cursor would then be one row above the button it was on.
+pub(crate) struct CursorRow {
+    id: IdArray,
+    label: String,
+    /// Nearest first.
+    above: Vec<String>,
+    index: usize,
+}
+
+impl CursorRow {
+    /// How far up a row that stayed is looked for. A long, busy list (a terminal) is
+    /// refreshed often, and the row right above is nearly always still there.
+    const LOOK_ABOVE: usize = 32;
+
+    /// `None` while the list is filtered: its rows are not all on screen.
+    pub(crate) fn of(r: &AppRenderer) -> Option<Self> {
+        if !r.filtered_list_indices.is_empty() {
+            return None;
+        }
+        let index = r.list_index;
+        Some(CursorRow {
+            id: r.current_id.clone(),
+            label: r.total_list.get(index)?.label.clone(),
+            above: r.total_list[..index]
+                .iter()
+                .rev()
+                .take(Self::LOOK_ABOVE)
+                .map(|it| it.label.clone())
+                .collect(),
+            index,
+        })
+    }
+
+    /// When the row is gone, put the cursor on the one that stands in its place: as far
+    /// below the nearest row above it that is still there as it was. That is the row with
+    /// the same number, unless rows came or went above it. Nothing happens when the row is
+    /// still there, or when whoever refreshed the list moved the cursor.
+    pub(crate) fn follow(self, r: &mut AppRenderer) {
+        if r.current_id != self.id
+            || !r.filtered_list_indices.is_empty()
+            || r.total_list.iter().any(|it| it.label == self.label)
+        {
+            return;
+        }
+        for (i, label) in self.above.iter().enumerate() {
+            let below = i + 1;
+            let was = self.index - below;
+            let Some(now) = (0..r.total_list.len())
+                .filter(|&at| r.total_list[at].label == *label)
+                .min_by_key(|at| at.abs_diff(was))
+            else {
+                continue;
+            };
+            let at = (now + below).min(r.total_list.len() - 1);
+            r.current_id = r.total_list[at].id.clone();
+            r.list_index = at;
+            return;
+        }
+    }
+}
+
 /// Build the list for `Coordinate::Meta` — shortcut hints from the active provider.
 /// Build the list for `Coordinate::TimelineView` — per-tab undo timeline.
 ///
@@ -1421,7 +1487,7 @@ fn tr(key: &str) -> String {
 /// It names the tab (its breadcrumb) and says that closing cannot be undone. A
 /// busy tab leads with a capitalised running-program marker (RUNNING PROGRAM in
 /// English) so that case cannot be mistaken for the ordinary one.
-pub(crate) fn confirm_close_tab_prompt(r: &AppRenderer) -> String {
+pub fn confirm_close_tab_prompt(r: &AppRenderer) -> String {
     let name = r
         .pending_close_tab
         .map(|ti| tab_pid_and_path(r, ti).1)
@@ -1987,63 +2053,6 @@ fn build_command_list(renderer: &mut AppRenderer) {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn close_prompt_buttons_and_new_tab_row_follow_the_locale() {
-        let _g = crate::app_state::locale_test_lock();
-        let mut r = AppRenderer::new();
-        r.tab_mru.clear(); // only the new-tab row
-        for (locale, busy_marker, kill, cancel, new_tab) in [
-            (
-                "en-US",
-                "RUNNING PROGRAM",
-                "Close tab and kill process",
-                "Cancel",
-                "new tab",
-            ),
-            (
-                "nl-BE",
-                "PROGRAMMA ACTIEF",
-                "Sluit tabblad en stop proces",
-                "Annuleren",
-                "nieuw tabblad",
-            ),
-            (
-                "fr-BE",
-                "PROGRAMME EN COURS",
-                "Fermer l'onglet et arrêter le processus",
-                "Annuler",
-                "nouvel onglet",
-            ),
-            (
-                "de-BE",
-                "LAUFENDES PROGRAMM",
-                "Reiter schließen und Prozess beenden",
-                "Abbrechen",
-                "neuer Reiter",
-            ),
-        ] {
-            sicompass_sdk::localize::set_locale(locale);
-
-            r.pending_close_busy = true;
-            let prompt = confirm_close_tab_prompt(&r);
-            assert!(prompt.starts_with(busy_marker), "{locale}: {prompt:?}");
-            build_confirm_close_tab_list(&mut r);
-            assert!(r.total_list[0].label.contains(kill), "{locale}");
-            assert!(r.total_list[1].label.contains(cancel), "{locale}");
-
-            r.pending_close_busy = false;
-            let prompt = confirm_close_tab_prompt(&r);
-            assert!(
-                !prompt.contains(busy_marker) && !prompt.starts_with("confirm-close-tab"),
-                "{locale}: {prompt:?}"
-            );
-
-            build_tab_switcher_list(&mut r);
-            assert!(r.total_list[0].label.contains(new_tab), "{locale}");
-        }
-        sicompass_sdk::localize::set_locale("en-US");
-    }
-
     use super::*;
     use crate::app_state::AppRenderer;
     use sicompass_sdk::ffon::{FfonElement, IdArray};

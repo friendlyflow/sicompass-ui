@@ -3898,22 +3898,6 @@ mod tests {
         }
     }
 
-    /// Every line of the manual is written in every language.
-    #[test]
-    fn the_manual_has_every_line_in_every_language() {
-        register_translations();
-        let mut seen = std::collections::HashSet::new();
-        for locale in ["en-US", "nl-BE", "fr-BE", "de-BE"] {
-            sicompass_sdk::localize::set_locale(locale);
-            for n in 1..=crate::list::MANUAL_LINES {
-                let line = manual_line(n);
-                assert!(!line.is_empty(), "{locale} manual-{n:02} is missing");
-                assert!(seen.insert(line), "{locale} manual-{n:02} repeats a line");
-            }
-        }
-        sicompass_sdk::localize::set_locale("en-US");
-    }
-
     #[test]
     fn ctrl_f_in_general_switches_to_extended_search() {
         let mut r = AppRenderer::new();

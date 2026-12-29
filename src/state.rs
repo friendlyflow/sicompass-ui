@@ -1071,16 +1071,71 @@ fn ensure_nav_layer_populated(r: &mut AppRenderer) {
         .and_then(|i| r.providers.get(i))
         .map(|p| p.path_is_filesystem())
         .unwrap_or(false);
-    if !is_fs {
-        return;
-    }
     // An unresolved path counts as needing a refresh just like an empty one.
     let needs_fetch = navigate_to_slice(&r.ffon, &r.current_id)
         .map(|s| s.is_empty())
         .unwrap_or(true);
-    if needs_fetch {
-        crate::provider::refresh_current_directory(r);
+    if !needs_fetch {
+        return;
     }
+    if is_fs {
+        crate::provider::refresh_current_directory(r);
+    } else {
+        refill_levels_to_cursor(r);
+    }
+}
+
+/// Fetch the levels on the way to the cursor that have no rows, each at its own part of
+/// the provider's path. For a provider that loads its levels when they are entered: a
+/// refresh of one level drops the rows of those below it (the Store's, after an install),
+/// so undo could land two levels into nothing. Levels that have rows keep them, with any
+/// edit in them. The cursor stops at the last level that is still there.
+///
+/// Only where each segment of the path is a level, which is what the arrow keys make it.
+fn refill_levels_to_cursor(r: &mut AppRenderer) {
+    let Some(idx) = r.current_id.get(0).filter(|i| *i < r.providers.len()) else {
+        return;
+    };
+    let path = r.providers[idx].current_path().to_owned();
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if segments.len() + 2 != r.current_id.depth()
+        || crate::provider::fetch_ignores_path(r.providers[idx].as_ref())
+    {
+        return;
+    }
+    let path_to = |n: usize| format!("/{}", segments[..n].join("/"));
+    // The row entered at each level so far. The cursor is on the last level's row.
+    let mut id = IdArray::new();
+    id.push(idx);
+    for level in 0..=segments.len() {
+        let row = id.last().unwrap_or(0);
+        let Some(FfonElement::Obj(entered)) =
+            navigate_to_slice_mut(&mut r.ffon, &id).and_then(|rows| rows.get_mut(row))
+        else {
+            // The row is gone, or has nothing inside: stay on its level.
+            break;
+        };
+        if entered.children.is_empty() {
+            r.providers[idx].set_current_path(&path_to(level));
+            entered.children = r.providers[idx].fetch();
+            if entered.children.is_empty() {
+                break;
+            }
+        }
+        // By name where a row has it, since rows may have moved.
+        let named = segments.get(level).and_then(|name| {
+            entered.children.iter().position(|e| {
+                e.as_obj()
+                    .is_some_and(|o| sicompass_sdk::tags::strip_display(&o.key) == *name)
+            })
+        });
+        let saved = r.current_id.get(level + 1).unwrap_or(0);
+        let last = entered.children.len() - 1;
+        id.push(named.unwrap_or(saved).min(last));
+    }
+    let levels = id.depth().saturating_sub(2);
+    r.providers[idx].set_current_path(&path_to(levels));
+    r.current_id = id;
 }
 
 /// Start an async `undo`/`redo` without blocking the frame.
@@ -1649,6 +1704,74 @@ mod tests {
         };
         r.providers.push(Box::new(MockEditorProvider));
         r
+    }
+
+    // --- undo into levels that lost their rows ---
+
+    /// `/list/entry`, each level loaded when it is entered.
+    struct Lazy(String);
+    impl Provider for Lazy {
+        fn name(&self) -> &str {
+            "lazy"
+        }
+        fn fetch(&mut self) -> Vec<FfonElement> {
+            match self.0.as_str() {
+                "/" => vec![FfonElement::new_str("new"), FfonElement::new_obj("list")],
+                "/list" => vec![FfonElement::new_obj("a"), FfonElement::new_obj("entry")],
+                "/list/entry" => vec![FfonElement::new_str("x"), FfonElement::new_str("y")],
+                _ => Vec::new(),
+            }
+        }
+        fn current_path(&self) -> &str {
+            &self.0
+        }
+        fn set_current_path(&mut self, path: &str) {
+            self.0 = path.to_owned();
+        }
+    }
+
+    fn id_of(rows: &[usize]) -> IdArray {
+        let mut id = IdArray::new();
+        for r in rows {
+            id.push(*r);
+        }
+        id
+    }
+
+    fn undo_into(path: &str, id: &[usize]) -> AppRenderer {
+        let mut r = AppRenderer::new();
+        crate::registry::register_provider(&mut r, Box::new(Lazy("/".into())));
+        r.current_id = id_of(&[0, 1]);
+        let entry = TimelineEntry::Navigate {
+            provider_idx: 0,
+            from_id: id_of(id),
+            to_id: id_of(&[0, 1]),
+            from_path: Some(path.into()),
+            to_path: Some("/".into()),
+            kind: sicompass_sdk::timeline::NavKind::ArrowLeft,
+        };
+        r.active_timeline_mut().entries.push(entry);
+        walk_back(&mut r);
+        r
+    }
+
+    /// The top was refreshed since the user left the entry, so neither the list nor the
+    /// entry has its rows any more, and the list moved a row down.
+    #[test]
+    fn undo_fetches_the_levels_that_lost_their_rows() {
+        let r = undo_into("/list/entry", &[0, 0, 1, 1]);
+        assert_eq!(r.current_id.as_slice(), &[0, 1, 1, 1]);
+        assert_eq!(r.providers[0].current_path(), "/list/entry");
+        assert_eq!(r.total_list.len(), 2);
+    }
+
+    /// The entry is gone: the cursor stays in the list, with the path.
+    #[test]
+    fn undo_into_a_level_that_is_gone_stops_above_it() {
+        let r = undo_into("/list/gone", &[0, 1, 1, 0]);
+        assert_eq!(r.current_id.as_slice(), &[0, 1, 1]);
+        assert_eq!(r.providers[0].current_path(), "/list");
+        assert_eq!(r.total_list.len(), 2);
     }
 
     // --- is_line_key ---
