@@ -482,42 +482,57 @@ pub(crate) fn first_visible_row(
     selected: usize,
     scroll_offset: i32,
 ) -> usize {
-    if heights.is_empty() {
-        return 0;
-    }
-    let height = |i: usize| heights.get(i).copied().unwrap_or(0.0);
+    first_visible_row_by(
+        heights.len(),
+        &mut |i| heights[i],
+        viewport_h,
+        selected,
+        scroll_offset,
+    )
+}
+
+/// [`first_visible_row`] for a list of `len` rows measured as they are asked for: only
+/// the rows round the cursor are, however long the list.
+pub(crate) fn first_visible_row_by(
+    len: usize,
+    height: &mut dyn FnMut(usize) -> f32,
+    viewport_h: f32,
+    selected: usize,
+    scroll_offset: i32,
+) -> usize {
     // When every row fits, always start at the top: a non-zero offset (set by
     // walking back to the selected row, say) would only hide rows above the cursor.
-    if heights.iter().sum::<f32>() <= viewport_h {
+    if len == 0 || all_rows_fit(len, height, viewport_h) {
         return 0;
     }
-    if scroll_offset < 0 {
-        let mut used = height(selected);
-        let mut first = selected;
-        while first > 0 {
-            let above = height(first - 1);
-            if used + above > viewport_h {
-                break;
-            }
-            used += above;
-            first -= 1;
+    let selected = selected.min(len - 1);
+    // Back from the cursor as far as its row stays in view, but not above the row the
+    // list is scrolled to.
+    let top = usize::try_from(scroll_offset).unwrap_or(0).min(selected);
+    let mut used = height(selected);
+    let mut first = selected;
+    while first > top {
+        let above = height(first - 1);
+        if used + above > viewport_h {
+            break;
         }
-        return first;
-    }
-    let mut first = (scroll_offset as usize).min(selected);
-    // Snap forward until the selected row is within the visible area.
-    let mut used: f32 = heights[first..=selected.min(heights.len() - 1)]
-        .iter()
-        .sum();
-    while used > viewport_h && first < selected {
-        used -= height(first);
-        first += 1;
+        used += above;
+        first -= 1;
     }
     // Scrolloff: try to show one row above the selection.
     if first > 0 && first == selected && used + height(first - 1) <= viewport_h {
         first -= 1;
     }
     first
+}
+
+/// Whether all `len` rows fit in the viewport. Stops at the first that does not.
+fn all_rows_fit(len: usize, height: &mut dyn FnMut(usize) -> f32, viewport_h: f32) -> bool {
+    let mut used = 0.0;
+    (0..len).all(|i| {
+        used += height(i);
+        used <= viewport_h
+    })
 }
 
 /// Place rows from `start`, stopping past the bottom of the window. `ascent` is how
@@ -556,12 +571,18 @@ pub(crate) fn place_rows(
     rows
 }
 
-/// Each row's height in whole lines, rounded up, for the handlers' paging, which
-/// budgets a page in lines.
-pub(crate) fn line_counts(shapes: &[RowShape], line_height: f32) -> Vec<usize> {
+/// A row's height in whole lines, rounded up, for the handlers' paging, which budgets a
+/// page in lines.
+pub(crate) fn line_count(height: f32, line_height: f32) -> usize {
+    (height / line_height.max(1.0)).ceil() as usize
+}
+
+/// [`line_count`] of each row.
+#[cfg(test)]
+fn line_counts(shapes: &[RowShape], line_height: f32) -> Vec<usize> {
     shapes
         .iter()
-        .map(|s| (s.height / line_height.max(1.0)).ceil() as usize)
+        .map(|s| line_count(s.height, line_height))
         .collect()
 }
 
@@ -775,17 +796,39 @@ pub(crate) fn first_visible_row_from(
     selected: usize,
     first: usize,
 ) -> usize {
-    let height = |i: usize| heights.get(i).copied().unwrap_or(0.0);
-    if heights.iter().sum::<f32>() <= viewport_h {
+    first_visible_row_from_by(
+        heights.len(),
+        &mut |i| heights[i],
+        viewport_h,
+        selected,
+        first,
+    )
+}
+
+/// [`first_visible_row_from`] for a list of `len` rows measured as they are asked for.
+pub(crate) fn first_visible_row_from_by(
+    len: usize,
+    height: &mut dyn FnMut(usize) -> f32,
+    viewport_h: f32,
+    selected: usize,
+    first: usize,
+) -> usize {
+    if all_rows_fit(len, height, viewport_h) {
         return 0;
     }
-    if first <= selected && selected < heights.len() {
-        let used: f32 = (first..selected).map(height).sum();
-        if selected == first || used + height(selected) <= viewport_h {
+    if first <= selected && selected < len {
+        let mut used = 0.0;
+        // Off the screen as soon as the rows above it fill it.
+        if selected == first
+            || (first..=selected).all(|i| {
+                used += height(i);
+                used <= viewport_h
+            })
+        {
             return first;
         }
     }
-    first_visible_row(heights, viewport_h, selected, first as i32)
+    first_visible_row_by(len, height, viewport_h, selected, first as i32)
 }
 
 #[cfg(test)]
@@ -795,6 +838,26 @@ mod tests {
 
     const LH: f32 = 20.0;
     const EM: f32 = 10.0;
+
+    /// Only the rows round the cursor are measured, wherever it is in however long a list.
+    #[test]
+    fn a_long_list_is_measured_round_the_cursor_only() {
+        for (selected, scroll) in [(0, 0), (50_000, 49_999), (99_999, 0), (70_000, -1)] {
+            let mut asked = 0;
+            let mut height = |_| {
+                asked += 1;
+                LH
+            };
+            let first = first_visible_row_by(100_000, &mut height, 10.0 * LH, selected, scroll);
+            assert!(
+                first <= selected && selected < first + 10,
+                "{first} {selected}"
+            );
+            let from = first_visible_row_from_by(100_000, &mut height, 10.0 * LH, selected, first);
+            assert_eq!(from, first);
+            assert!(asked < 60, "{asked} rows measured");
+        }
+    }
 
     /// 10 px a character, a 200 px column, a 400 px window with two lines of chrome.
     fn metrics() -> ListMetrics<'static> {

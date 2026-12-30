@@ -1396,6 +1396,9 @@ pub struct Sheets {
     /// Computed row styles, by the row's text and whether the cursor is on it. Rows
     /// that look alike share one, so a long list costs a few lookups a frame.
     cache: RefCell<HashMap<RowKey, Arc<RowStyle>>>,
+    /// Goes up whenever what the sheets say may have changed, for what is worked out
+    /// from them elsewhere and kept.
+    revision: std::cell::Cell<u64>,
     /// Rows of boxes already laid out, see `boxes::layout_row`.
     pub(crate) box_cache: RefCell<HashMap<crate::boxes::BoxKey, Arc<crate::boxes::RowLayout>>>,
 }
@@ -1411,6 +1414,7 @@ impl Default for Sheets {
             ul_classes: Vec::new(),
             markup_here: false,
             cache: RefCell::new(HashMap::new()),
+            revision: std::cell::Cell::new(0),
             box_cache: RefCell::new(HashMap::new()),
         }
     }
@@ -1613,7 +1617,13 @@ impl Sheets {
         self.clear_caches();
     }
 
+    /// See the field.
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision.get()
+    }
+
     fn clear_caches(&self) {
+        self.revision.set(self.revision.get() + 1);
         self.cache.borrow_mut().clear();
         self.box_cache.borrow_mut().clear();
     }

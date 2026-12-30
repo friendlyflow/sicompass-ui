@@ -795,10 +795,33 @@ pub struct AppRenderer {
 
     // ---- List state --------------------------------------------------------
     pub total_list: Vec<RenderListItem>,
+    /// Goes up whenever `total_list` or its filter is built, for what is worked out from
+    /// the whole list and kept (`list::rows_changed`).
+    pub(crate) list_revision: u64,
+    /// The highest `list_revision` there was: rows put aside come back with their own.
+    pub(crate) last_list_revision: u64,
+    /// `total_list` is the whole level the cursor is on, a row for each of its elements.
+    pub(crate) list_is_level: bool,
+    /// Goes up with every filter put on `total_list`.
+    pub(crate) filter_revision: u64,
+    /// What `filtered_list_indices` was filtered by, empty when `total_list` changed since.
+    pub(crate) filter_query: String,
+    /// The width the list's prefixes take, kept while the list stays the same: that of
+    /// the whole list, and that of the list as a search filters it.
+    pub(crate) list_columns: Vec<crate::view::ListColumn>,
+    /// Where each row of scroll mode is, kept while its list stays the same.
+    pub(crate) scroll_layout: Option<crate::view::ScrollLayout>,
+    /// What scroll mode shows is still being loaded.
+    pub(crate) scroll_fill: Option<crate::scroll_fill::ScrollFill>,
+    /// What to keep in place in the next frame, in a scroll list with new rows.
+    pub(crate) scroll_anchor: Option<crate::view::ScrollAnchor>,
+    /// The list scroll mode was opened on, for when it closes.
+    pub(crate) level_aside: Option<crate::list::LevelAside>,
     /// Indices into `total_list` matching the current search string.
     /// Empty = no filter active, use `total_list` directly.
     pub filtered_list_indices: Vec<usize>,
-    /// Per-filtered-item matched character positions (parallel to `filtered_list_indices`).
+    /// Per-filtered-item matched character positions (parallel to `filtered_list_indices`,
+    /// of which it can hold only the first: `list::match_positions` has them for any row).
     /// Each inner Vec contains the character indices within the label that matched.
     pub fuzzy_match_positions: Vec<Vec<u32>>,
     /// Currently selected item in the active list.
@@ -1349,6 +1372,16 @@ impl AppRenderer {
             coordinate: Coordinate::General,
             previous_coordinate: Coordinate::General,
             total_list: Vec::new(),
+            list_revision: 0,
+            last_list_revision: 0,
+            list_is_level: false,
+            filter_revision: 0,
+            filter_query: String::new(),
+            list_columns: Vec::new(),
+            scroll_layout: None,
+            scroll_fill: None,
+            scroll_anchor: None,
+            level_aside: None,
             filtered_list_indices: Vec::new(),
             fuzzy_match_positions: Vec::new(),
             list_index: 0,

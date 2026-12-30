@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Ctrl+F lists what it finds under the folder it is in: a folder, everything in it, then the next folder. What it found deeper down came after all the rows that were already loaded, so in the file browser the contents of Documents were far below Documents.
+- Left inside Ctrl+F lands on the folder it came out of, also when the search had put rows above it.
+- The keys are as fast in a list of 100,000 rows as in a short one. Up, Down, Page Up, Page Down, Home and End no longer build the whole list again, only the rows near the screen are measured and drawn, and what runs every frame no longer goes through the whole tree.
+- Scroll mode and its search are as fast in a long list as in a short one. Where each row is and what the search found are kept from frame to frame, and only the rows on screen are drawn.
+- Scroll mode opens at once. It loaded the folders below first, for up to half a second. Now they come in while the page is being read, and what is on screen stays where it is.
+- Simple search (`f`) no longer builds the list again when it opens, at every letter and when it closes. A long list is searched by several cores.
 - The field you type in has a border round it, like the cursor's row in general mode, in the blue of a link. It was a filled block in the selection colour.
 - Inputs, links and buttons are one blue: the text of a link, the background of a button, the border round the field you type in, and the link, button or picture element mode is on. It is the lighter blue links had in 0.2.13. The text on a button is black in the dark scheme and white in the light one.
 - The mark at the start of a row is said, and shown in braille, by its letters. The arrow right is `ra` in front of them (`ra l` where it was `arrow right l`), and the dash is left out (`i` where it was `dash i`, and only the text where it was `dash`). An empty row says "blank".

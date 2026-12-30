@@ -805,6 +805,9 @@ pub fn main_loop(app: &mut AppState) {
         // ---- Ctrl+F: what the provider's walk found since the last frame ----
         crate::live_search::drain(&mut app.renderer);
 
+        // ---- Scroll mode: load more of the levels below ---------------------
+        crate::scroll_fill::drain(&mut app.renderer);
+
         // ---- Suspended: off screen, so draw nothing -------------------------
         // A launcher the compositor has unmapped keeps its loop (events, hooks,
         // provider ticks all ran above) but must not present: nothing shows
@@ -1251,10 +1254,7 @@ fn update_view(app: &mut AppState) {
         },
         reduce_motion: app.renderer.reduce_motion,
     };
-    let list_items: Vec<ListItem> = collect_list_items(&app.renderer, &style_env);
-    let list_has_indicators = list_items.iter().any(|ListItem { label, .. }| {
-        get_radio_type(label) != RadioType::None || get_checkbox_type(label) != CheckboxType::None
-    });
+    let row_count = app.renderer.active_list_len();
 
     // Meta/timeline items are plain strings without a type-indicator prefix, so
     // skip column alignment there (matches C render.c which renders all items at a
@@ -1271,44 +1271,38 @@ fn update_view(app: &mut AppState) {
 
     // Compute indent and max prefix width before centering so the full visual
     // width (indent + prefix + content) can be centered in the window.
-    let (list_indent_px, max_prefix_px) = {
+    let (list_indent_px, max_prefix_px, list_has_indicators) = {
         let fr = match app.font_renderer.as_ref() {
             Some(f) => f,
             None => return,
         };
         let indent = fr.measure_text_width("    ", scale);
-        let number_column = line_number_column(&list_items);
+        let column = list_column(&mut app.renderer, fr, scale, &style_env);
         let prefix = if is_flat_list {
             0.0_f32
         } else {
-            list_items
-                .iter()
-                .map(
-                    |ListItem {
-                         label,
-                         style,
-                         line_number,
-                         ..
-                     }| {
-                        let (p, _) = split_label(label);
-                        let font = style.li.font_scale;
-                        let mut text_w =
-                            fr.measure_text_width(&prefix_for_display(p), scale * font);
-                        if let (Some(_), Some(column)) = (line_number, &number_column) {
-                            text_w += fr.measure_text_width(column, scale * font);
-                        }
-                        // When any item has an indicator, all items reserve the same indicator width
-                        let indicator_w = if list_has_indicators {
-                            indicator_width(line_height as f32, em_width)
-                        } else {
-                            0.0
-                        };
-                        text_w + indicator_w
-                    },
-                )
-                .fold(0.0_f32, f32::max)
+            let numbered = match longest_line_number(&app.renderer, &column) {
+                Some(longest) => {
+                    column.numbered_px
+                        + column.numbered_font
+                            * fr.measure_text_width(&format!("{longest} "), scale)
+                }
+                None => 0.0,
+            };
+            // When any item has an indicator, all items reserve the same indicator width
+            let indicator_w = if column.has_indicators {
+                indicator_width(line_height as f32, em_width)
+            } else {
+                0.0
+            };
+            let text_w = column.plain_px.max(numbered);
+            if row_count == 0 {
+                0.0
+            } else {
+                text_w + indicator_w
+            }
         };
-        (indent, prefix)
+        (indent, prefix, column.has_indicators)
     };
     let left_inset = 10.0 + list_indent_px + max_prefix_px;
     // The column's width is the `ul`'s `max-width`: 120 characters, unless a
@@ -1340,7 +1334,7 @@ fn update_view(app: &mut AppState) {
         app.renderer.cached_line_height = line_height;
 
         // Snapshot state needed before mutable borrows
-        let text_scroll_offset = app.renderer.text_scroll_offset;
+        let mut text_scroll_offset = app.renderer.text_scroll_offset;
         let list_index = app.renderer.list_index;
         let search_query = app.renderer.input_buffer.clone();
         let search_cursor = app.renderer.cursor_position;
@@ -1350,7 +1344,7 @@ fn update_view(app: &mut AppState) {
             .selection_anchor
             .filter(|&a| a != search_cursor)
             .map(|a| (a.min(search_cursor), a.max(search_cursor)));
-        let search_current_match = app.renderer.scroll_search_current_match;
+        let mut search_current_match = app.renderer.scroll_search_current_match;
         let search_needs_position = app.renderer.scroll_search_needs_position;
         let search_snap = app.renderer.scroll_search_snap;
         let search_page = app.renderer.scroll_search_page.take();
@@ -1364,10 +1358,6 @@ fn update_view(app: &mut AppState) {
             0.0
         };
         let indent_step = scroll_indent_step(max_prefix_px, indicator_gutter);
-        let scroll_indents: Vec<f32> = crate::list::scroll_indent_levels(&app.renderer.total_list)
-            .into_iter()
-            .map(|level| (level as f32 * indent_step).min(max_content_w.max(1.0) / 2.0))
-            .collect();
         // Content viewport = window minus tabs band + header (+ search bar in
         // search modes). Cached so scroll handlers clamp to the exact area the
         // renderer uses — otherwise the last line/image bottom is unreachable.
@@ -1419,14 +1409,42 @@ fn update_view(app: &mut AppState) {
             fr.prepare_text_for_rendering(&err_shown, err_x, header_baseline, scale, p.error);
         }
 
-        // Render scroll content — full list with pixel-smooth scrolling
+        // Render scroll content — full list with pixel-smooth scrolling. Where each
+        // row is stays the same from frame to frame, so it is kept.
+        let key = ScrollKey {
+            list: app.renderer.list_revision,
+            rows: app.renderer.total_list.len(),
+            scale,
+            line_height,
+            max_w: max_content_w.max(1.0),
+            indent_step,
+        };
+        let kept = app.renderer.scroll_layout.take();
+        let mut layout = ScrollLayout::of(
+            kept,
+            key,
+            &app.renderer.total_list,
+            app.font_renderer.as_ref().unwrap(),
+            app.image_renderer.as_mut(),
+            text_scroll_offset.max(0)..text_scroll_offset.max(0) + win_h as i32,
+        );
+        if let Some(anchor) = app.renderer.scroll_anchor.take() {
+            let rows = &app.renderer.total_list;
+            if in_search {
+                layout.search(app.font_renderer.as_ref().unwrap(), rows, &search_query);
+            }
+            (text_scroll_offset, search_current_match) =
+                anchor.keep(&layout, rows, text_scroll_offset, search_current_match);
+        }
+        let rows = RowSource::new(&app.renderer, &style_env);
         if in_search {
             let result = render_scroll_search_full(
                 app.font_renderer.as_mut().unwrap(),
                 app.rect_renderer.as_mut(),
                 app.image_renderer.as_mut(),
-                &list_items,
-                &scroll_indents,
+                &rows,
+                &mut layout,
+                list_has_indicators,
                 list_index,
                 text_scroll_offset,
                 &search_query,
@@ -1473,8 +1491,9 @@ fn update_view(app: &mut AppState) {
                 app.font_renderer.as_mut().unwrap(),
                 app.rect_renderer.as_mut(),
                 app.image_renderer.as_mut(),
-                &list_items,
-                &scroll_indents,
+                &rows,
+                &layout,
+                list_has_indicators,
                 list_index,
                 text_scroll_offset,
                 scale,
@@ -1483,7 +1502,6 @@ fn update_view(app: &mut AppState) {
                 em_width,
                 text_x,
                 max_prefix_px,
-                max_content_w,
                 win_h,
                 top_offset,
                 &p,
@@ -1492,6 +1510,7 @@ fn update_view(app: &mut AppState) {
             app.renderer.text_scroll_total_height = total_height;
             app.renderer.text_scroll_offset = resolved_offset;
         }
+        app.renderer.scroll_layout = Some(layout);
         return;
     }
 
@@ -1979,18 +1998,17 @@ fn update_view(app: &mut AppState) {
             // same as for the search modes. The ordinary command palette keeps
             // its bare prompt.
             Coordinate::SecondCommand if handlers::in_compose(&app.renderer) => {
-                format!(" [{} items]", list_items.len())
+                format!(" [{row_count} items]")
             }
             Coordinate::SimpleSearch | Coordinate::Meta => {
-                format!(" [{} items]", list_items.len())
+                format!(" [{row_count} items]")
             }
             // A provider's walk may still be adding rows (`live_search`).
             Coordinate::ExtendedSearch => format!(
-                " [{} items{}]",
-                list_items.len(),
+                " [{row_count} items{}]",
                 crate::live_search::header_suffix(&app.renderer)
             ),
-            // Not `list_items.len()`: the first row is the new-tab button.
+            // Not `row_count`: the first row is the new-tab button.
             Coordinate::TabSwitcher => format!(" [{} tabs]", app.renderer.tabs.len()),
             Coordinate::InputSearch => {
                 format!(" [{} items]", app.renderer.input_search_match_count)
@@ -2089,15 +2107,13 @@ fn update_view(app: &mut AppState) {
     let item_max_w = max_content_w.max(1.0);
 
     let is_extended_search = app.renderer.coordinate == Coordinate::ExtendedSearch;
-    let count = list_items.len();
-    let list_index = if count > 0 {
-        app.renderer.list_index.min(count - 1)
-    } else {
-        0
-    };
-    // ---- Every row measured once -------------------------------------------
-    // The scrolling, the placing, the selection and the draw below all read these.
-    let shapes: Vec<crate::layout::RowShape> = {
+    let list_index = app.renderer.list_index.min(row_count.saturating_sub(1));
+    let list_viewport_h = available_lines as f32 * line_height as f32;
+    // ---- The rows on screen, each measured once -----------------------------
+    // The scrolling, the placing, the selection and the draw below all read these. A row
+    // is only looked at when it is on screen or close to it: a folder can hold a hundred
+    // thousand, and this runs for every key.
+    let (start_index, list_items, shapes, measured) = {
         let fr = match app.font_renderer.as_ref() {
             Some(f) => f,
             None => return,
@@ -2122,36 +2138,74 @@ fn update_view(app: &mut AppState) {
                 env: &style_env,
             }),
         };
+        let source = RowSource::new(&app.renderer, &style_env);
         // From the file's header, so laying a list out never decodes a photo.
         let mut image_size =
             |path: &str| crate::image::dimensions(path).or_else(|| crate::video::dimensions(path));
-        list_items
-            .iter()
-            .enumerate()
-            .map(|(i, item)| {
-                let row_box =
-                    crate::layout::RowBoxStyle::for_row(&item.style, &style_env, max_content_w);
-                crate::layout::measure_row(fr, &metrics, i, item, &row_box, &mut image_size)
-            })
-            .collect()
-    };
-
-    let row_heights: Vec<f32> = shapes.iter().map(|s| s.height).collect();
-    let list_viewport_h = available_lines as f32 * line_height as f32;
-    let start_index = if app.renderer.scroll_offset_exact && app.renderer.scroll_offset >= 0 {
-        crate::layout::first_visible_row_from(
-            &row_heights,
-            list_viewport_h,
-            list_index,
-            app.renderer.scroll_offset as usize,
-        )
-    } else {
-        crate::layout::first_visible_row(
-            &row_heights,
-            list_viewport_h,
-            list_index,
-            app.renderer.scroll_offset,
-        )
+        let mut seen: std::collections::BTreeMap<usize, (ListItem, crate::layout::RowShape)> =
+            std::collections::BTreeMap::new();
+        let mut height = |i: usize| {
+            seen.entry(i)
+                .or_insert_with(|| {
+                    let item = source.item(i).unwrap_or_default();
+                    let row_box =
+                        crate::layout::RowBoxStyle::for_row(&item.style, &style_env, max_content_w);
+                    let shape = crate::layout::measure_row(
+                        fr,
+                        &metrics,
+                        i,
+                        &item,
+                        &row_box,
+                        &mut image_size,
+                    );
+                    (item, shape)
+                })
+                .1
+                .height
+        };
+        let scroll_offset = app.renderer.scroll_offset;
+        let start = if app.renderer.scroll_offset_exact && scroll_offset >= 0 {
+            crate::layout::first_visible_row_from_by(
+                row_count,
+                &mut height,
+                list_viewport_h,
+                list_index,
+                scroll_offset as usize,
+            )
+        } else {
+            crate::layout::first_visible_row_by(
+                row_count,
+                &mut height,
+                list_viewport_h,
+                list_index,
+                scroll_offset,
+            )
+        };
+        // Down to the bottom of the window, and two screens either way for PgUp and PgDn,
+        // which page by the heights the last frame saw.
+        let mut end = start;
+        let mut below = 0.0;
+        while end < row_count && below <= win_h {
+            below += height(end);
+            end += 1;
+        }
+        let mut i = end;
+        while i < row_count && below <= 2.0 * list_viewport_h + win_h {
+            below += height(i);
+            i += 1;
+        }
+        let mut i = start;
+        let mut above = 0.0;
+        while i > 0 && above <= 2.0 * list_viewport_h {
+            i -= 1;
+            above += height(i);
+        }
+        let measured: Vec<(usize, f32)> = seen.iter().map(|(&i, (_, s))| (i, s.height)).collect();
+        let mut on_screen = seen.split_off(&start);
+        on_screen.split_off(&end);
+        let (items, shapes): (Vec<ListItem>, Vec<crate::layout::RowShape>) =
+            on_screen.into_values().unzip();
+        (start, items, shapes, measured)
     };
     app.renderer.scroll_offset_exact = false;
     app.renderer.scroll_offset = start_index as i32;
@@ -2159,13 +2213,16 @@ fn update_view(app: &mut AppState) {
     // ---- Rows placed on screen, from the first visible one ------------------
     let rows = crate::layout::place_rows(
         &shapes,
-        start_index,
+        0,
         first_item_y,
         win_h,
         text_x + list_indent_px + max_prefix_px,
         (max_prefix_px + item_max_w + 20.0).min(win_w - content_x - list_indent_px),
         ascender * scale + crate::text::TEXT_PADDING,
     );
+    // Where the cursor's row is in `list_items` and `shapes`, which start at the first
+    // row on screen.
+    let selected_at = list_index.wrapping_sub(start_index);
 
     if app.renderer.coordinate != Coordinate::InElement {
         app.renderer.row_scroll = 0.0;
@@ -2174,7 +2231,7 @@ fn update_view(app: &mut AppState) {
     // In element mode's Up and Down ask where the targets are. In a row of boxes that is
     // where its boxes are.
     if app.renderer.coordinate == Coordinate::InElement
-        && let Some(laid) = shapes.get(list_index).and_then(|s| s.boxes.as_ref())
+        && let Some(laid) = shapes.get(selected_at).and_then(|s| s.boxes.as_ref())
     {
         app.renderer.nav_positions = laid
             .targets
@@ -2182,7 +2239,7 @@ fn update_view(app: &mut AppState) {
             .map(|t| crate::layout::TargetPos { x: t.x, y: t.y })
             .collect();
     } else if app.renderer.coordinate == Coordinate::InElement
-        && let (Some(fr), Some(item)) = (app.font_renderer.as_ref(), list_items.get(list_index))
+        && let (Some(fr), Some(item)) = (app.font_renderer.as_ref(), list_items.get(selected_at))
     {
         let (_, content) = split_label(&item.label);
         let positions = crate::layout::target_positions(
@@ -2202,9 +2259,8 @@ fn update_view(app: &mut AppState) {
     // Cache layout metrics for handler use
     app.renderer.window_height = win_h as i32;
     app.renderer.cached_line_height = line_height;
-    app.renderer.cached_line_counts = crate::layout::line_counts(&shapes, line_height as f32);
     app.renderer.cached_list_viewport_h = list_viewport_h;
-    app.renderer.cached_row_heights = row_heights;
+    remember_heights(&mut app.renderer, row_count, &measured, line_height as f32);
 
     // ---- Begin rendering --------------------------------------------------
     let fr = match app.font_renderer.as_mut() {
@@ -2433,10 +2489,7 @@ fn update_view(app: &mut AppState) {
             row_key,
             ..
         },
-    ) in list_items[start_index..]
-        .iter()
-        .take(rows.len())
-        .enumerate()
+    ) in list_items.iter().take(rows.len()).enumerate()
     {
         // In insert mode the border is deferred: it goes round the field being edited
         // (drawn in the text pass below), not round the full row.
@@ -2556,10 +2609,7 @@ fn update_view(app: &mut AppState) {
             row_key,
             ..
         },
-    ) in list_items[start_index..]
-        .iter()
-        .take(rows.len())
-        .enumerate()
+    ) in list_items.iter().take(rows.len()).enumerate()
     {
         let (item_y, content_start_x) = (rows[i].y, rows[i].content_x);
         if let Some(laid) = rows[i].boxes.as_ref() {
@@ -3427,7 +3477,7 @@ fn update_view(app: &mut AppState) {
         for (i, row) in rows.iter().enumerate() {
             let n = start_index + i;
             let row_top = row.y - ascent;
-            let height = shapes.get(n).map_or(lh, |s| s.height);
+            let height = shapes.get(i).map_or(lh, |s| s.height);
             // A row taller than the window passes behind the chrome above it.
             let top = row_top.max(chrome_bottom);
             let bottom = (row_top + height).min(win_h);
@@ -3451,7 +3501,7 @@ fn update_view(app: &mut AppState) {
                             .push(rect, Hit::Target { row: n, target: t });
                     }
                 }
-            } else if let (Some(fr), Some(item)) = (app.font_renderer.as_ref(), list_items.get(n)) {
+            } else if let (Some(fr), Some(item)) = (app.font_renderer.as_ref(), list_items.get(i)) {
                 // A row of one target is used by a click on the row. A checkbox's
                 // or a radio choice's is not (the click changes the row), and
                 // neither is any of several.
@@ -3769,10 +3819,19 @@ fn scroll_image_caption<'a>(label: &'a str, path: &str) -> (&'a str, &'a str) {
 /// Display-stripped `(list_prefix, content)` parts of a scroll-mode label.
 /// `list_prefix` is the type tag (`-`, `+`, `-c`, …) with no trailing space;
 /// `content` is the element text. Mirrors general-mode column alignment.
-fn scroll_item_parts(label: &str) -> (String, String) {
+fn scroll_item_parts(label: &str) -> (std::borrow::Cow<'_, str>, std::borrow::Cow<'_, str>) {
+    // Nothing to strip: no tag and no escape. This is looked at for every row of a list
+    // that can be very long.
+    if !label.contains(['<', '\\']) {
+        let (prefix, content) = split_label(label);
+        return (prefix.trim_end().into(), content.into());
+    }
     let display = sicompass_sdk::tags::strip_display(label);
     let (prefix, content) = split_label(&display);
-    (prefix.trim_end().to_string(), content.to_string())
+    (
+        prefix.trim_end().to_owned().into(),
+        content.to_owned().into(),
+    )
 }
 
 /// How far scroll mode indents each level. An item's dash or arrow is drawn
@@ -3788,81 +3847,370 @@ fn scroll_item_width(max_w: f32, indent: f32) -> f32 {
     (max_w - indent).max(1.0)
 }
 
-/// Compute per-item layout for the scroll-mode list. Shared by the plain
-/// scroll renderer and the scroll search renderer. `indents` holds each
-/// item's indent in pixels.
-fn measure_scroll_items(
+/// The height of one scroll-mode item in lines, and where its picture goes if it is one.
+/// `image_size` is the picture's own, `None` while it is not known.
+fn measure_scroll_item(
     fr: &crate::text::FontRenderer,
-    ir: Option<&mut crate::image::ImageRenderer>,
-    list_items: &[ListItem],
-    indents: &[f32],
+    item: &crate::app_state::RenderListItem,
+    image_size: Option<(u32, u32)>,
+    item_w: f32,
+    scale: f32,
+    line_height: i32,
+) -> (usize, Option<ScrollImg>) {
+    let Some(path) = &item.data else {
+        let (_, content) = scroll_item_parts(&item.label);
+        return (fr.count_wrapped_lines(&content, scale, item_w).max(1), None);
+    };
+    let img_w = item_w;
+    let img_h = match image_size {
+        Some((tw, th)) if tw != 0 => img_w * th as f32 / tw as f32,
+        _ => img_w,
+    };
+    let image_lines = ((img_h / line_height as f32).ceil() as usize).max(1);
+    let (caption_prefix, caption_suffix) = scroll_image_caption(&item.label, path);
+    let lines_of = |caption: &str| {
+        if caption.is_empty() {
+            0
+        } else {
+            fr.count_wrapped_lines(caption, scale, item_w).max(1)
+        }
+    };
+    let caption_prefix_lines = lines_of(caption_prefix);
+    let lines = caption_prefix_lines + image_lines + lines_of(caption_suffix);
+    (
+        lines,
+        Some(ScrollImg {
+            img_w,
+            img_h,
+            image_lines,
+            caption_prefix_lines,
+        }),
+    )
+}
+
+/// What a [`ScrollLayout`] was worked out for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ScrollKey {
+    list: u64,
+    rows: usize,
     scale: f32,
     line_height: i32,
     max_w: f32,
-) -> (Vec<ScrollItemLayout>, i32) {
-    let mut ir = ir;
-    let mut layouts = Vec::with_capacity(list_items.len());
-    let mut y_accum: i32 = 0;
-    for (
-        i,
-        ListItem {
-            label,
-            data: img_data,
-            ..
-        },
-    ) in list_items.iter().enumerate()
-    {
-        let indent = indents.get(i).copied().unwrap_or(0.0);
-        let item_w = scroll_item_width(max_w, indent);
-        let (img, content_lines) = if let Some(path) = img_data {
-            let img_w = item_w;
-            let img_h = ir
-                .as_deref_mut()
-                .and_then(|ir| unsafe { ir.texture_size(path) })
-                .map(|(tw, th)| {
-                    if tw == 0 {
-                        img_w
-                    } else {
-                        img_w * th as f32 / tw as f32
-                    }
-                })
-                .unwrap_or(img_w);
-            let image_lines = ((img_h / line_height as f32).ceil() as usize).max(1);
-            let (caption_prefix, caption_suffix) = scroll_image_caption(label, path);
-            let caption_prefix_lines = if caption_prefix.is_empty() {
-                0
-            } else {
-                fr.count_wrapped_lines(caption_prefix, scale, item_w).max(1)
-            };
-            let caption_suffix_lines = if caption_suffix.is_empty() {
-                0
-            } else {
-                fr.count_wrapped_lines(caption_suffix, scale, item_w).max(1)
-            };
-            let content_lines = caption_prefix_lines + image_lines + caption_suffix_lines;
-            (
-                Some(ScrollImg {
-                    img_w,
-                    img_h,
-                    image_lines,
-                    caption_prefix_lines,
-                }),
-                content_lines,
-            )
-        } else {
-            let (_, content) = scroll_item_parts(label);
-            (None, fr.count_wrapped_lines(&content, scale, item_w).max(1))
+    /// How far each level is indented.
+    indent_step: f32,
+}
+
+/// Where every item of the scroll-mode list is, from the top of the first. Every item is
+/// measured for it, so it is worked out once for a list and kept from frame to frame.
+#[derive(Debug, Clone)]
+pub(crate) struct ScrollLayout {
+    key: ScrollKey,
+    /// The top of each item, and after them the bottom of the last.
+    tops: Vec<i32>,
+    /// See [`ScrollItemLayout::indent`].
+    indents: Vec<f32>,
+    /// The items that are pictures, in order, and the size of each once it is known.
+    images: Vec<(usize, Option<(u32, u32)>)>,
+    /// What scroll search last looked for, and every place that has it.
+    hits: Option<(String, Vec<ScrollMatch>)>,
+}
+
+impl ScrollLayout {
+    /// The layout for `key`: `kept` if it is that one and its pictures still have their
+    /// sizes. Looked at are those not known yet, and those within `near`, in pixels.
+    fn of(
+        kept: Option<Self>,
+        key: ScrollKey,
+        rows: &[crate::app_state::RenderListItem],
+        fr: &crate::text::FontRenderer,
+        ir: Option<&mut crate::image::ImageRenderer>,
+        near: std::ops::Range<i32>,
+    ) -> Self {
+        let mut size_of = {
+            let mut ir = ir;
+            move |i: usize| {
+                let path = rows.get(i)?.data.as_deref()?;
+                ir.as_deref_mut()
+                    .and_then(|ir| unsafe { ir.texture_size(path) })
+            }
         };
-        let height = content_lines as i32 * line_height;
-        layouts.push(ScrollItemLayout {
-            top: y_accum,
-            height,
+        let Some(mut layout) = kept.filter(|kept| kept.key == key) else {
+            let images = rows
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| item.data.is_some())
+                .map(|(i, _)| (i, size_of(i)))
+                .collect();
+            return Self::measure(key, rows, fr, images);
+        };
+        let on_screen = layout.rows_between(near);
+        let mut resized = false;
+        for (i, size) in &mut layout.images {
+            if size.is_some() && !on_screen.contains(i) {
+                continue;
+            }
+            let now = size_of(*i);
+            if now.is_some() && now != *size {
+                *size = now;
+                resized = true;
+            }
+        }
+        if resized {
+            return Self::measure(key, rows, fr, layout.images);
+        }
+        layout
+    }
+
+    fn measure(
+        key: ScrollKey,
+        rows: &[crate::app_state::RenderListItem],
+        fr: &crate::text::FontRenderer,
+        images: Vec<(usize, Option<(u32, u32)>)>,
+    ) -> Self {
+        let indents: Vec<f32> = crate::list::scroll_indent_levels(rows)
+            .into_iter()
+            .map(|level| (level as f32 * key.indent_step).min(key.max_w / 2.0))
+            .collect();
+        // Most items are a short line, and need no measuring to know that they fit.
+        let widest = fr.widest_ascii_advance() * key.scale;
+        let mut sizes = images.iter().map(|(_, size)| *size);
+        let mut tops = Vec::with_capacity(rows.len() + 1);
+        let mut y: i32 = 0;
+        tops.push(y);
+        for (item, &indent) in rows.iter().zip(&indents) {
+            let item_w = scroll_item_width(key.max_w, indent);
+            let size = item.data.as_ref().and_then(|_| sizes.next().flatten());
+            let label = item.label.as_str();
+            let fits = item.data.is_none()
+                && (label.len() + 1) as f32 * widest <= item_w
+                && label.is_ascii()
+                && !label.contains(['\n', '\t', '<', '\\']);
+            let lines = if fits {
+                1
+            } else {
+                measure_scroll_item(fr, item, size, item_w, key.scale, key.line_height).0
+            };
+            y += lines as i32 * key.line_height;
+            tops.push(y);
+        }
+        ScrollLayout {
+            key,
+            tops,
+            indents,
+            images,
+            hits: None,
+        }
+    }
+
+    fn total_height(&self) -> i32 {
+        self.tops.last().copied().unwrap_or(0)
+    }
+
+    /// The top of item `i`, the first one's when there is none.
+    fn top(&self, i: usize) -> i32 {
+        if i < self.indents.len() {
+            self.tops[i]
+        } else {
+            0
+        }
+    }
+
+    /// The items with a part between these heights.
+    fn rows_between(&self, px: std::ops::Range<i32>) -> std::ops::Range<usize> {
+        let first = self.tops.partition_point(|&top| top <= px.start);
+        let end = self.tops.partition_point(|&top| top < px.end);
+        let end = end.min(self.indents.len());
+        first.saturating_sub(1).min(end)..end
+    }
+
+    fn item(
+        &self,
+        fr: &crate::text::FontRenderer,
+        rows: &[crate::app_state::RenderListItem],
+        i: usize,
+    ) -> ScrollItemLayout {
+        let indent = self.indents[i];
+        let img = rows[i].data.as_ref().and_then(|_| {
+            let size = self
+                .images
+                .binary_search_by_key(&i, |(at, _)| *at)
+                .ok()
+                .and_then(|n| self.images[n].1);
+            let item_w = scroll_item_width(self.key.max_w, indent);
+            let key = &self.key;
+            measure_scroll_item(fr, &rows[i], size, item_w, key.scale, key.line_height).1
+        });
+        ScrollItemLayout {
+            top: self.tops[i],
+            height: self.tops[i + 1] - self.tops[i],
             indent,
             img,
-        });
-        y_accum += height;
+        }
     }
-    (layouts, y_accum)
+
+    /// The searchable text of item `i`, as it is wrapped. Each segment's text is exactly
+    /// what the item renders at its indented content column, so wrap offsets and highlight
+    /// rects line up: element content for text items, or the caption text above and below
+    /// the image for image items.
+    fn segments(
+        &self,
+        fr: &crate::text::FontRenderer,
+        rows: &[crate::app_state::RenderListItem],
+        i: usize,
+    ) -> Vec<SearchSegment> {
+        let l = self.item(fr, rows, i);
+        let label = rows[i].label.as_str();
+        let item_w = scroll_item_width(self.key.max_w, l.indent);
+        let one_line = l.height == self.key.line_height;
+        let segment = |below_image: bool, text: &str, virtual_top: i32| SearchSegment {
+            below_image,
+            text: text.to_owned(),
+            wrap: if one_line {
+                vec![(text.to_owned(), 0)]
+            } else {
+                fr.wrap_lines_with_offsets(text, self.key.scale, item_w)
+            },
+            virtual_top,
+        };
+        let (Some(path), Some(img)) = (&rows[i].data, l.img.as_ref()) else {
+            return vec![segment(false, &scroll_item_parts(label).1, l.top)];
+        };
+        let (caption_prefix, caption_suffix) = scroll_image_caption(label, path);
+        let mut segments = Vec::new();
+        if !caption_prefix.is_empty() {
+            segments.push(segment(false, caption_prefix, l.top));
+        }
+        if !caption_suffix.is_empty() {
+            let lines = (img.caption_prefix_lines + img.image_lines) as i32;
+            let top = l.top + lines * self.key.line_height;
+            segments.push(segment(true, caption_suffix, top));
+        }
+        segments
+    }
+
+    /// Look for `query` in every item, unless that was what was last looked for. The
+    /// matches come out ordered by vertical position: the items are, and
+    /// `find_matches_ci` returns hits left-to-right.
+    fn search(
+        &mut self,
+        fr: &crate::text::FontRenderer,
+        rows: &[crate::app_state::RenderListItem],
+        query: &str,
+    ) {
+        let last = self.hits.take();
+        if last.as_ref().is_some_and(|(q, _)| q == query) {
+            self.hits = last;
+            return;
+        }
+        // With more letters after it, a query is only found where it was before.
+        let among: Option<Vec<usize>> = last
+            .filter(|(q, _)| !q.is_empty() && query.is_ascii() && query.starts_with(q.as_str()))
+            .map(|(_, hits)| {
+                let mut among: Vec<usize> = hits.iter().map(|hit| hit.item_idx).collect();
+                among.dedup();
+                among
+            });
+        let mut hits = Vec::new();
+        let mut look = |i: usize| {
+            // Most items are one line of text, and there is nothing to wrap in them. In
+            // the others, wrapping costs more than looking.
+            if rows[i].data.is_none() {
+                let (_, text) = scroll_item_parts(&rows[i].label);
+                let found = handlers::find_matches_ci(&text, query);
+                let one_line = self.tops[i + 1] - self.tops[i] == self.key.line_height;
+                if found.is_empty() || one_line {
+                    hits.extend(found.into_iter().map(|(byte_off, mlen)| ScrollMatch {
+                        item_idx: i,
+                        below_image: false,
+                        byte_off,
+                        mlen,
+                        virtual_y: self.tops[i],
+                    }));
+                    return;
+                }
+            }
+            for seg in self.segments(fr, rows, i) {
+                for (byte_off, mlen) in handlers::find_matches_ci(&seg.text, query) {
+                    hits.push(ScrollMatch {
+                        item_idx: i,
+                        below_image: seg.below_image,
+                        byte_off,
+                        mlen,
+                        virtual_y: seg.virtual_top
+                            + seg.line_of(byte_off) as i32 * self.key.line_height,
+                    });
+                }
+            }
+        };
+        match among {
+            _ if query.is_empty() => {}
+            Some(among) => among.into_iter().for_each(&mut look),
+            None => (0..rows.len()).for_each(&mut look),
+        }
+        self.hits = Some((query.to_owned(), hits));
+    }
+}
+
+/// What the reader looks at in scroll mode, to keep it in place when the levels below
+/// come in ([`crate::scroll_fill`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ScrollAnchor {
+    /// The first item on screen, and how much of it is above the screen.
+    item: sicompass_sdk::ffon::IdArray,
+    above: i32,
+    /// The current match of a search: its item, and where in it it is.
+    hit: Option<(sicompass_sdk::ffon::IdArray, bool, usize)>,
+}
+
+/// What is on screen now, `None` when scroll mode has not been drawn yet.
+pub(crate) fn scroll_anchor(r: &AppRenderer) -> Option<ScrollAnchor> {
+    let layout = r
+        .scroll_layout
+        .as_ref()
+        .filter(|layout| layout.key.list == r.list_revision && r.text_scroll_offset >= 0)?;
+    let offset = r.text_scroll_offset;
+    let first = layout.rows_between(offset..offset + 1).next()?;
+    let hit = layout
+        .hits
+        .as_ref()
+        .filter(|_| r.coordinate == Coordinate::ScrollSearch)
+        .and_then(|(_, hits)| hits.get(r.scroll_search_current_match))
+        .and_then(|hit| {
+            let item = r.total_list.get(hit.item_idx)?;
+            Some((item.id.clone(), hit.below_image, hit.byte_off))
+        });
+    Some(ScrollAnchor {
+        item: r.total_list.get(first)?.id.clone(),
+        above: offset - layout.top(first),
+        hit,
+    })
+}
+
+impl ScrollAnchor {
+    /// The scroll offset and the current match that keep it where it was, in the new
+    /// `rows`. What is not there any more leaves `offset` and `current` as they are.
+    fn keep(
+        &self,
+        layout: &ScrollLayout,
+        rows: &[crate::app_state::RenderListItem],
+        offset: i32,
+        current: usize,
+    ) -> (i32, usize) {
+        let place = |id: &sicompass_sdk::ffon::IdArray| rows.iter().position(|row| row.id == *id);
+        let offset = place(&self.item).map_or(offset, |i| layout.top(i) + self.above);
+        let current = self
+            .hit
+            .as_ref()
+            .and_then(|(id, below_image, at)| {
+                let i = place(id)?;
+                let (_, hits) = layout.hits.as_ref()?;
+                hits.iter().position(|hit| {
+                    (hit.item_idx, hit.below_image, hit.byte_off) == (i, *below_image, *at)
+                })
+            })
+            .unwrap_or(current);
+        (offset, current)
+    }
 }
 
 /// Draw wrapped `text` at `x`, one line per row from `top`, skipping rows
@@ -4095,15 +4443,16 @@ fn scroll_look(
 }
 
 /// Render the recursively-flattened list with pixel-smooth scrolling.
-/// Each item shows its content (text or image), indented by `indents[i]`.
+/// Each item shows its content (text or image), indented by its level.
 /// Returns `(total_height_px, resolved_scroll_offset_px)`.
 #[allow(clippy::too_many_arguments)]
 fn render_scroll_full(
     fr: &mut crate::text::FontRenderer,
-    mut rr: Option<&mut crate::rectangle::RectangleRenderer>,
-    mut ir: Option<&mut crate::image::ImageRenderer>,
-    list_items: &[ListItem],
-    indents: &[f32],
+    rr: Option<&mut crate::rectangle::RectangleRenderer>,
+    ir: Option<&mut crate::image::ImageRenderer>,
+    rows: &RowSource,
+    layout: &ScrollLayout,
+    list_has_indicators: bool,
     list_index: usize,
     text_scroll_offset: i32,
     scale: f32,
@@ -4112,7 +4461,6 @@ fn render_scroll_full(
     em_width: f32,
     text_x: f32,
     max_prefix_px: f32,
-    max_content_w: f32,
     win_h: f32,
     top_offset: f32,
     p: &crate::app_state::ColorPalette,
@@ -4120,29 +4468,14 @@ fn render_scroll_full(
 ) -> (i32, i32) {
     let clip_y = line_height as f32 + top_offset;
     let viewport_h = win_h - clip_y;
-    let max_w = max_content_w.max(1.0);
     // List prefix sits in a left column; content aligns here.
     let content_x = text_x + max_prefix_px;
-    let list_has_indicators = scroll_list_has_indicators(list_items);
-
-    let (layouts, total_height) = measure_scroll_items(
-        fr,
-        ir.as_deref_mut(),
-        list_items,
-        indents,
-        scale,
-        line_height,
-        max_w,
-    );
+    let total_height = layout.total_height();
 
     // Resolve sentinel (-1): place the selected item at viewport top.
     let max_offset = (total_height - viewport_h as i32).max(0);
     let scroll_offset = if text_scroll_offset < 0 {
-        layouts
-            .get(list_index)
-            .map(|l| l.top)
-            .unwrap_or(0)
-            .min(max_offset)
+        layout.top(list_index).min(max_offset)
     } else {
         text_scroll_offset.clamp(0, max_offset)
     };
@@ -4151,33 +4484,65 @@ fn render_scroll_full(
     // highlight (search sub-modes highlight matches instead).
 
     // Render visible items.
-    for (
-        i,
-        ListItem {
-            label,
-            line_number,
-            data: img_data,
-            style,
-            ..
-        },
-    ) in list_items.iter().enumerate()
-    {
-        let l = &layouts[i];
-        let item_top_screen = clip_y + (l.top - scroll_offset) as f32;
-        if item_top_screen + l.height as f32 <= clip_y {
+    render_scroll_items(
+        fr,
+        rr,
+        ir,
+        rows,
+        layout,
+        scroll_offset,
+        list_has_indicators,
+        scale,
+        line_height,
+        ascender,
+        em_width,
+        text_x,
+        content_x,
+        clip_y,
+        win_h,
+        p,
+        env,
+    );
+
+    (total_height, scroll_offset)
+}
+
+/// Draw the items on screen.
+#[allow(clippy::too_many_arguments)]
+fn render_scroll_items(
+    fr: &mut crate::text::FontRenderer,
+    mut rr: Option<&mut crate::rectangle::RectangleRenderer>,
+    mut ir: Option<&mut crate::image::ImageRenderer>,
+    rows: &RowSource,
+    layout: &ScrollLayout,
+    scroll_offset: i32,
+    list_has_indicators: bool,
+    scale: f32,
+    line_height: i32,
+    ascender: f32,
+    em_width: f32,
+    text_x: f32,
+    content_x: f32,
+    clip_y: f32,
+    win_h: f32,
+    p: &crate::app_state::ColorPalette,
+    env: &crate::style::StyleEnv,
+) {
+    let max_w = layout.key.max_w;
+    let bottom = scroll_offset + (win_h - clip_y).ceil() as i32;
+    for i in layout.rows_between(scroll_offset..bottom) {
+        let Some(item) = rows.item(i) else {
             continue;
-        } // above viewport
-        if item_top_screen >= win_h {
-            break;
-        } // below viewport
+        };
+        let l = layout.item(fr, &rows.r.total_list, i);
         render_scroll_item(
             fr,
             rr.as_deref_mut(),
             ir.as_deref_mut(),
-            label,
-            img_data,
-            l,
-            item_top_screen,
+            &item.label,
+            &item.data,
+            &l,
+            clip_y + (l.top - scroll_offset) as f32,
             scale,
             ascender,
             line_height,
@@ -4190,21 +4555,11 @@ fn render_scroll_full(
             win_h,
             p,
             &ScrollLook {
-                line_number: *line_number,
-                ..scroll_look(style, env, max_w, p)
+                line_number: item.line_number,
+                ..scroll_look(&item.style, env, max_w, p)
             },
         );
     }
-
-    (total_height, scroll_offset)
-}
-
-/// True when any item in the scroll list is a radio or checkbox — then every
-/// item reserves an indicator-width gutter so prefixes stay column-aligned.
-fn scroll_list_has_indicators(list_items: &[ListItem]) -> bool {
-    list_items.iter().any(|ListItem { label, .. }| {
-        get_radio_type(label) != RadioType::None || get_checkbox_type(label) != CheckboxType::None
-    })
 }
 
 struct ScrollSearchResult {
@@ -4229,10 +4584,8 @@ struct ScrollSearchResult {
 /// text above the image and the caption text below it — since the image
 /// splits them into separate regions.
 struct SearchSegment {
-    /// Index into `list_items` of the row this segment belongs to.
-    item_idx: usize,
-    /// Screen x of the segment's text: the content column plus the item's indent.
-    x: f32,
+    /// The caption under an image item's picture.
+    below_image: bool,
     /// The searchable text.
     text: String,
     /// Wrapped lines of `text`: `(line, byte_offset_into_text)`.
@@ -4241,10 +4594,21 @@ struct SearchSegment {
     virtual_top: i32,
 }
 
+impl SearchSegment {
+    /// The wrapped line that holds byte `at` of the text.
+    fn line_of(&self, at: usize) -> usize {
+        self.wrap
+            .partition_point(|(_, off)| *off <= at)
+            .saturating_sub(1)
+    }
+}
+
 /// A single case-insensitive query hit located within a `SearchSegment`.
+#[derive(Debug, Clone, PartialEq)]
 struct ScrollMatch {
-    seg_idx: usize,
+    /// Index of the row it is in, and whether it is in the caption under its picture.
     item_idx: usize,
+    below_image: bool,
     byte_off: usize,
     mlen: usize,
     /// Virtual-space pixel top of the wrapped line containing the hit.
@@ -4257,9 +4621,10 @@ struct ScrollMatch {
 fn render_scroll_search_full(
     fr: &mut crate::text::FontRenderer,
     mut rr: Option<&mut crate::rectangle::RectangleRenderer>,
-    mut ir: Option<&mut crate::image::ImageRenderer>,
-    list_items: &[ListItem],
-    indents: &[f32],
+    ir: Option<&mut crate::image::ImageRenderer>,
+    rows: &RowSource,
+    layout: &mut ScrollLayout,
+    list_has_indicators: bool,
     list_index: usize,
     text_scroll_offset: i32,
     search_query: &str,
@@ -4285,89 +4650,19 @@ fn render_scroll_search_full(
     // Tabs band + header + search bar occupy three line_heights from the top.
     let clip_y = line_height as f32 * 2.0 + top_offset;
     let viewport_h = win_h - clip_y;
-    let max_w = max_content_w.max(1.0);
     let lh = line_height as f32;
     // List prefix sits in a left column; content aligns here.
     let content_x = text_x + max_prefix_px;
-    let list_has_indicators = scroll_list_has_indicators(list_items);
+    let total_height = layout.total_height();
+    let items = &rows.r.total_list;
 
-    let (layouts, total_height) = measure_scroll_items(
-        fr,
-        ir.as_deref_mut(),
-        list_items,
-        indents,
-        scale,
-        line_height,
-        max_w,
-    );
-
-    // Build the searchable segments. Each segment's text is exactly what the
-    // item renders at its indented content column, so wrap offsets and
-    // highlight rects line up: element content for text items, or the caption
-    // text above/below the image for image items. Segments are appended
-    // top-to-bottom so the resulting match list is ordered by vertical position.
-    let mut segments: Vec<SearchSegment> = Vec::with_capacity(list_items.len());
-    for (
-        item_idx,
-        ListItem {
-            label,
-            data: img_data,
-            ..
-        },
-    ) in list_items.iter().enumerate()
-    {
-        let l = &layouts[item_idx];
-        let x = content_x + l.indent;
-        let item_w = scroll_item_width(max_w, l.indent);
-        let mut push_segment = |text: String, virtual_top: i32, fr: &crate::text::FontRenderer| {
-            let wrap = fr.wrap_lines_with_offsets(&text, scale, item_w);
-            segments.push(SearchSegment {
-                item_idx,
-                x,
-                text,
-                wrap,
-                virtual_top,
-            });
-        };
-        if let (Some(path), Some(img)) = (img_data, l.img.as_ref()) {
-            let (caption_prefix, caption_suffix) = scroll_image_caption(label, path);
-            if !caption_prefix.is_empty() {
-                push_segment(caption_prefix.to_string(), l.top, fr);
-            }
-            if !caption_suffix.is_empty() {
-                let suffix_top =
-                    l.top + (img.caption_prefix_lines + img.image_lines) as i32 * line_height;
-                push_segment(caption_suffix.to_string(), suffix_top, fr);
-            }
-        } else {
-            push_segment(scroll_item_parts(label).1, l.top, fr);
-        }
-    }
-
-    // Collect all matches, ordered by vertical position (segments are already
-    // ordered, and `find_matches_ci` returns hits left-to-right).
-    let mut all_matches: Vec<ScrollMatch> = Vec::new();
-    for (seg_idx, seg) in segments.iter().enumerate() {
-        for (byte_off, mlen) in handlers::find_matches_ci(&seg.text, search_query) {
-            let li = seg
-                .wrap
-                .partition_point(|(_, off)| *off <= byte_off)
-                .saturating_sub(1);
-            let li = li.min(seg.wrap.len().saturating_sub(1));
-            let virtual_y = seg.virtual_top + li as i32 * line_height;
-            all_matches.push(ScrollMatch {
-                seg_idx,
-                item_idx: seg.item_idx,
-                byte_off,
-                mlen,
-                virtual_y,
-            });
-        }
-    }
+    layout.search(fr, items, search_query);
+    let layout = &*layout;
+    let all_matches: &[ScrollMatch] = layout.hits.as_ref().map_or(&[], |(_, hits)| hits);
     let match_count = all_matches.len();
 
     let viewport_top = if text_scroll_offset < 0 {
-        layouts.get(list_index).map(|l| l.top).unwrap_or(0)
+        layout.top(list_index)
     } else {
         text_scroll_offset
     };
@@ -4395,10 +4690,9 @@ fn render_scroll_search_full(
                 0
             }
         } else if needs_position {
-            all_matches
-                .iter()
-                .position(|m| m.virtual_y + line_height > viewport_top)
-                .unwrap_or(0)
+            // They are in order of height.
+            let first = all_matches.partition_point(|m| m.virtual_y + line_height <= viewport_top);
+            if first < match_count { first } else { 0 }
         } else {
             clamped
         }
@@ -4411,23 +4705,17 @@ fn render_scroll_search_full(
     // The wrapped line holding the current match, for the screen-reader
     // announcement on Up/Down. Same lookup the highlight pass below performs.
     let current_match_line = all_matches.get(current_match).and_then(|m| {
-        let seg = &segments[m.seg_idx];
-        let li = seg
-            .wrap
-            .partition_point(|(_, off)| *off <= m.byte_off)
-            .saturating_sub(1);
-        let li = li.min(seg.wrap.len().saturating_sub(1));
-        seg.wrap.get(li).map(|(t, _)| t.clone())
+        let segments = layout.segments(fr, items, m.item_idx);
+        let seg = segments.iter().find(|s| s.below_image == m.below_image)?;
+        seg.wrap
+            .get(seg.line_of(m.byte_off))
+            .map(|(t, _)| t.clone())
     });
 
     // Snap the viewport only on explicit Up/Down navigation.
     let scroll_offset = if snap && match_count > 0 {
         let match_item = all_matches[current_match].item_idx;
-        layouts
-            .get(match_item)
-            .map(|l| l.top)
-            .unwrap_or(0)
-            .clamp(0, max_offset)
+        layout.top(match_item).clamp(0, max_offset)
     } else {
         viewport_top.clamp(0, max_offset)
     };
@@ -4471,14 +4759,19 @@ fn render_scroll_search_full(
     // match is placed from its segment's virtual top, so highlights on an image
     // item's caption-suffix segment sit correctly below the image.
     if let Some(rr) = rr.as_deref_mut() {
-        for (mi, m) in all_matches.iter().enumerate() {
-            let seg = &segments[m.seg_idx];
-            let li = seg
-                .wrap
-                .partition_point(|(_, off)| *off <= m.byte_off)
-                .saturating_sub(1);
-            let li = li.min(seg.wrap.len().saturating_sub(1));
-            let (line_text, line_byte_off) = match seg.wrap.get(li) {
+        let bottom = scroll_offset + viewport_h.ceil() as i32;
+        let first = all_matches.partition_point(|m| m.virtual_y + line_height <= scroll_offset);
+        let end = all_matches.partition_point(|m| m.virtual_y < bottom);
+        // The matches of a row follow each other.
+        let mut segments: (usize, Vec<SearchSegment>) = (usize::MAX, Vec::new());
+        for (mi, m) in all_matches.iter().enumerate().take(end).skip(first) {
+            if segments.0 != m.item_idx {
+                segments = (m.item_idx, layout.segments(fr, items, m.item_idx));
+            }
+            let Some(seg) = segments.1.iter().find(|s| s.below_image == m.below_image) else {
+                continue;
+            };
+            let (line_text, line_byte_off) = match seg.wrap.get(seg.line_of(m.byte_off)) {
                 Some((t, o)) => (t.as_str(), *o),
                 None => continue,
             };
@@ -4489,7 +4782,9 @@ fn render_scroll_search_full(
             let local_start = m.byte_off.saturating_sub(line_byte_off);
             let safe_start = local_start.min(line_text.len());
             let safe_end = (local_start + m.mlen).min(line_text.len());
-            let match_x = seg.x + fr.measure_text_width(&line_text[..safe_start], scale);
+            let match_x = content_x
+                + layout.indents[m.item_idx]
+                + fr.measure_text_width(&line_text[..safe_start], scale);
             let match_w = fr
                 .measure_text_width(&line_text[safe_start..safe_end], scale)
                 .max(2.0);
@@ -4503,51 +4798,25 @@ fn render_scroll_search_full(
     }
 
     // Render visible items on top of the highlights.
-    for (
-        i,
-        ListItem {
-            label,
-            line_number,
-            data: img_data,
-            style,
-            ..
-        },
-    ) in list_items.iter().enumerate()
-    {
-        let l = &layouts[i];
-        let item_top_screen = clip_y + (l.top - scroll_offset) as f32;
-        if item_top_screen + l.height as f32 <= clip_y {
-            continue;
-        }
-        if item_top_screen >= win_h {
-            break;
-        }
-
-        render_scroll_item(
-            fr,
-            rr.as_deref_mut(),
-            ir.as_deref_mut(),
-            label,
-            img_data,
-            l,
-            item_top_screen,
-            scale,
-            ascender,
-            line_height,
-            em_width,
-            list_has_indicators,
-            text_x,
-            content_x,
-            max_w,
-            clip_y,
-            win_h,
-            p,
-            &ScrollLook {
-                line_number: *line_number,
-                ..scroll_look(style, env, max_w, p)
-            },
-        );
-    }
+    render_scroll_items(
+        fr,
+        rr,
+        ir,
+        rows,
+        layout,
+        scroll_offset,
+        list_has_indicators,
+        scale,
+        line_height,
+        ascender,
+        em_width,
+        text_x,
+        content_x,
+        clip_y,
+        win_h,
+        p,
+        env,
+    );
 
     let current_match_y = all_matches
         .get(current_match)
@@ -4598,115 +4867,311 @@ fn row_targets(r: &AppRenderer, n: usize) -> Vec<sicompass_sdk::tags::Target> {
         .unwrap_or_default()
 }
 
+/// Every row of the active list as it is drawn. On screen only the ones in sight are
+/// made, through [`RowSource`].
+#[cfg(test)]
 fn collect_list_items(r: &AppRenderer, env: &crate::style::StyleEnv) -> Vec<ListItem> {
-    let len = r.active_list_len();
-    // Only the tree's own lists hold rows that can be markup: a row of the meta list or
-    // the timeline has no element behind it. A row with no markup looks like any other,
-    // so two styles cover a list of any length.
-    let scrolling = matches!(r.coordinate, Coordinate::Scroll | Coordinate::ScrollSearch);
-    let tree_rows = scrolling
-        || matches!(
-            r.coordinate.base(),
-            Coordinate::General
-                | Coordinate::InElement
-                | Coordinate::Insert
-                | Coordinate::Normal
-                | Coordinate::Visual
-                | Coordinate::SimpleSearch
-        );
-    let markup_here = r.sheets.markup_here() && tree_rows;
-    let plain = [
-        r.sheets.row_style(None, false, env),
-        r.sheets.row_style(None, true, env),
-    ];
-    // The row being edited is drawn as an edit buffer, whatever it looks like at rest.
-    let editing = matches!(
-        r.coordinate.base(),
-        Coordinate::Insert | Coordinate::Normal | Coordinate::Visual | Coordinate::InputSearch
-    );
-    let mut out = Vec::with_capacity(len);
-    let has_filter = !r.filtered_list_indices.is_empty();
-    for i in 0..len {
-        let item = if has_filter {
+    let source = RowSource::new(r, env);
+    (0..r.active_list_len())
+        .filter_map(|i| source.item(i))
+        .collect()
+}
+
+/// The rows of the active list as they are drawn, made one at a time.
+struct RowSource<'a> {
+    r: &'a AppRenderer,
+    env: &'a crate::style::StyleEnv,
+    scrolling: bool,
+    /// The rows are elements of the tree.
+    tree_rows: bool,
+    /// And can be markup.
+    markup_here: bool,
+    /// The row being edited is drawn as an edit buffer, whatever it looks like at rest.
+    editing: bool,
+    /// A row with no markup looks like any other, so two styles cover a list of any
+    /// length: without the cursor, and with it.
+    plain: [std::sync::Arc<crate::layout::RowStyle>; 2],
+}
+
+impl<'a> RowSource<'a> {
+    fn new(r: &'a AppRenderer, env: &'a crate::style::StyleEnv) -> Self {
+        // Only the tree's own lists hold rows that can be markup: a row of the meta list
+        // or the timeline has no element behind it.
+        let scrolling = matches!(r.coordinate, Coordinate::Scroll | Coordinate::ScrollSearch);
+        let tree_rows = scrolling
+            || matches!(
+                r.coordinate.base(),
+                Coordinate::General
+                    | Coordinate::InElement
+                    | Coordinate::Insert
+                    | Coordinate::Normal
+                    | Coordinate::Visual
+                    | Coordinate::SimpleSearch
+            );
+        RowSource {
+            r,
+            env,
+            scrolling,
+            tree_rows,
+            markup_here: r.sheets.markup_here() && tree_rows,
+            editing: matches!(
+                r.coordinate.base(),
+                Coordinate::Insert
+                    | Coordinate::Normal
+                    | Coordinate::Visual
+                    | Coordinate::InputSearch
+            ),
+            plain: [
+                r.sheets.row_style(None, false, env),
+                r.sheets.row_style(None, true, env),
+            ],
+        }
+    }
+
+    /// Row `i` of the active list, as the list holds it.
+    fn row(&self, i: usize) -> Option<&'a crate::app_state::RenderListItem> {
+        let r = self.r;
+        if r.filtered_list_indices.is_empty() {
+            r.total_list.get(i)
+        } else {
             r.filtered_list_indices
                 .get(i)
                 .and_then(|&raw| r.total_list.get(raw))
-        } else {
-            r.total_list.get(i)
-        };
-        if let Some(item) = item {
-            let positions = if has_filter {
-                r.fuzzy_match_positions.get(i).cloned().unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            let focus = i == r.list_index;
-            // Most rows hold no `<` at all, and this runs for every row of the list.
-            let raw = tree_rows
-                .then(|| crate::list::text_ref_at(&r.ffon, &item.id))
-                .flatten()
-                .filter(|row| row.contains('<'));
-            let markup = raw
-                .filter(|row| markup_here && sicompass_sdk::markup::has_markup(row))
-                .map(str::to_owned);
-            // A link or a button stands out wherever it is, so its row has a style of
-            // its own even when it is not markup.
-            let with_targets = raw.filter(|row| {
-                markup.is_some() || row.contains("<link>") || row.contains("<button>")
-            });
-            // Scrolling has no cursor to show, and no boxes: it reads as one flow.
-            let styled_focus = focus && !scrolling;
-            let style = match with_targets {
-                Some(row) if !(editing && focus) => {
-                    r.sheets
-                        .row_style_for(Some(row), markup_here, styled_focus, env)
-                }
-                _ => std::sync::Arc::clone(&plain[usize::from(styled_focus)]),
-            };
-            let boxed = style.boxed && !scrolling;
-            let number = crate::list::shown_line_number(r, item, i);
-            let row_key = if boxed || style.li.motion.is_active() {
-                crate::motion::row_hash(&item.id, &item.label)
-            } else {
-                0
-            };
-            out.push(ListItem {
-                label: item.label.clone(),
-                line_number: number,
-                // A row of boxes draws its own pictures.
-                data: if boxed { None } else { item.data.clone() },
-                is_selected: focus,
-                match_pos: if boxed {
-                    Vec::new()
-                } else if r.coordinate == Coordinate::InElement && focus {
-                    crate::in_element::highlight_positions(r, &item.label)
-                } else {
-                    positions
-                },
-                ext_prefix: item.ext_prefix.clone(),
-                style,
-                // The box or the circle is drawn beside the row, so its tag is not in it.
-                markup: if boxed {
-                    markup.map(|row| crate::list::without_toggle_tags(&row).into_owned())
-                } else {
-                    None
-                },
-                row_key,
-            });
         }
     }
-    out
+
+    /// The row's text in the tree, when it may be markup or hold a link or a button.
+    fn tagged_text(&self, item: &crate::app_state::RenderListItem) -> Option<&'a str> {
+        // Most rows hold no `<` at all, or only the `<input>` of a file's name.
+        self.tree_rows
+            .then(|| crate::list::text_ref_at(&self.r.ffon, &item.id))
+            .flatten()
+            .filter(|row| !crate::list::is_simple_row(row))
+            .filter(|row| row.contains('<'))
+    }
+
+    /// The row's style, and whether its text is markup.
+    fn style(
+        &self,
+        item: &crate::app_state::RenderListItem,
+        focus: bool,
+    ) -> (std::sync::Arc<crate::layout::RowStyle>, Option<&'a str>) {
+        let raw = self.tagged_text(item);
+        let markup = raw.filter(|row| self.markup_here && sicompass_sdk::markup::has_markup(row));
+        // A link or a button stands out wherever it is, so its row has a style of
+        // its own even when it is not markup.
+        let with_targets = raw
+            .filter(|row| markup.is_some() || row.contains("<link>") || row.contains("<button>"));
+        // Scrolling has no cursor to show, and no boxes: it reads as one flow.
+        let styled_focus = focus && !self.scrolling;
+        let style = match with_targets {
+            Some(row) if !(self.editing && focus) => {
+                self.r
+                    .sheets
+                    .row_style_for(Some(row), self.markup_here, styled_focus, self.env)
+            }
+            _ => std::sync::Arc::clone(&self.plain[usize::from(styled_focus)]),
+        };
+        (style, markup)
+    }
+
+    fn item(&self, i: usize) -> Option<ListItem> {
+        let r = self.r;
+        let item = self.row(i)?;
+        let focus = i == r.list_index;
+        let (style, markup) = self.style(item, focus);
+        let boxed = style.boxed && !self.scrolling;
+        let row_key = if boxed || style.li.motion.is_active() {
+            crate::motion::row_hash(&item.id, &item.label)
+        } else {
+            0
+        };
+        Some(ListItem {
+            label: item.label.clone(),
+            line_number: crate::list::shown_line_number(r, item, i),
+            // A row of boxes draws its own pictures.
+            data: if boxed { None } else { item.data.clone() },
+            is_selected: focus,
+            match_pos: if boxed {
+                Vec::new()
+            } else if r.coordinate == Coordinate::InElement && focus {
+                crate::in_element::highlight_positions(r, &item.label)
+            } else {
+                crate::list::match_positions(r, i)
+            },
+            ext_prefix: item.ext_prefix.clone(),
+            style,
+            // The box or the circle is drawn beside the row, so its tag is not in it.
+            markup: markup
+                .filter(|_| boxed)
+                .map(|row| crate::list::without_toggle_tags(row).into_owned()),
+            row_key,
+        })
+    }
 }
 
-/// The text of the column line numbers take at the end of the list prefix, for the
-/// longest number in the list: its digits and the space before the row's text. `None`
-/// when the list has no numbers. The whole list counts, so scrolling never moves it.
+/// What the whole list decides about each of its rows: how wide the column of prefixes
+/// is. Every row has a say, so it is worked out once for a list and kept: see
+/// [`list_column`].
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ListColumn {
+    key: ColumnKey,
+    /// A row has a checkbox or a radio circle, so every row leaves room for one.
+    has_indicators: bool,
+    /// The widest prefix of a row without a line number.
+    plain_px: f32,
+    /// The widest prefix of a row with one, less the number, and its font's scale.
+    numbered_px: f32,
+    numbered_font: f32,
+    /// The highest line number, and the first and the last row with one.
+    longest_line: Option<usize>,
+    numbered_rows: Option<(usize, usize)>,
+}
+
+/// What a [`ListColumn`] was worked out for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ColumnKey {
+    list: u64,
+    /// Which filter is on the list, 0 for none.
+    filter: u64,
+    rows: usize,
+    sheets: u64,
+    scale: f32,
+    scheme: crate::style::Scheme,
+    reduce_motion: bool,
+    tree_rows: bool,
+    markup_here: bool,
+    extended_search: bool,
+    line_numbers: crate::app_state::LineNumbers,
+}
+
+/// The column of the active list's prefixes, worked out again only when the list, the
+/// stylesheets or the font did.
+fn list_column(
+    r: &mut AppRenderer,
+    fr: &crate::text::FontRenderer,
+    scale: f32,
+    env: &crate::style::StyleEnv,
+) -> ListColumn {
+    let source = RowSource::new(r, env);
+    let key = ColumnKey {
+        list: r.list_revision,
+        filter: if r.filtered_list_indices.is_empty() {
+            0
+        } else {
+            r.filter_revision
+        },
+        rows: r.active_list_len(),
+        sheets: r.sheets.revision(),
+        scale,
+        scheme: env.scheme,
+        reduce_motion: env.reduce_motion,
+        tree_rows: source.tree_rows,
+        markup_here: source.markup_here,
+        extended_search: r.coordinate.base() == Coordinate::ExtendedSearch,
+        line_numbers: r.line_numbers,
+    };
+    if let Some(column) = r.list_columns.iter().find(|c| c.key == key) {
+        return column.clone();
+    }
+    let column = measure_list_column(r, fr, key, env);
+    // The whole list's stays while a search filters it or scroll mode shows another, and
+    // is needed again after them.
+    r.list_columns.retain(|c| c.key.filter == 0);
+    if r.list_columns.len() > 1 {
+        r.list_columns.remove(0);
+    }
+    r.list_columns.push(column.clone());
+    column
+}
+
+fn measure_list_column(
+    r: &AppRenderer,
+    fr: &crate::text::FontRenderer,
+    key: ColumnKey,
+    env: &crate::style::StyleEnv,
+) -> ListColumn {
+    let source = RowSource::new(r, env);
+    let mut column = ListColumn {
+        key,
+        has_indicators: false,
+        plain_px: 0.0,
+        numbered_px: 0.0,
+        numbered_font: 0.0,
+        longest_line: None,
+        numbered_rows: None,
+    };
+    // A list has few different prefixes, however long it is: each is looked at once.
+    let mut prefixes: Vec<(&str, f32)> = Vec::new();
+    for i in 0..key.rows {
+        let Some(item) = source.row(i) else {
+            continue;
+        };
+        let (prefix, _) = split_label(&item.label);
+        let width = match prefixes.iter().find(|(p, _)| *p == prefix) {
+            Some(&(_, width)) => width,
+            None => {
+                column.has_indicators |= get_radio_type(&item.label) != RadioType::None
+                    || get_checkbox_type(&item.label) != CheckboxType::None;
+                let width = fr.measure_text_width(&prefix_for_display(prefix), key.scale);
+                prefixes.push((prefix, width));
+                width
+            }
+        };
+        let font = source.style(item, false).0.li.font_scale;
+        match crate::list::line_of_row(r, item) {
+            Some(line) => {
+                column.numbered_px = column.numbered_px.max(width * font);
+                column.numbered_font = column.numbered_font.max(font);
+                column.longest_line = column.longest_line.max(Some(line));
+                let first = column.numbered_rows.map_or(i, |(first, _)| first);
+                column.numbered_rows = Some((first, i));
+            }
+            None => column.plain_px = column.plain_px.max(width * font),
+        }
+    }
+    column
+}
+
+/// The longest line number in the list as it shows now: `None` when it has none. The
+/// whole list counts, so scrolling never moves the column.
+fn longest_line_number(r: &AppRenderer, column: &ListColumn) -> Option<usize> {
+    let (first, last) = column.numbered_rows?;
+    if !crate::list::is_relative(r) {
+        return column.longest_line;
+    }
+    let at = r.list_index;
+    let own = r
+        .total_list
+        .get(at)
+        .and_then(|item| crate::list::line_of_row(r, item));
+    own.max(Some(at.abs_diff(first).max(at.abs_diff(last))))
+}
+
+/// The column for the longest line number among `list_items`, worked out from all of
+/// them: what [`longest_line_number`] is checked against.
+#[cfg(test)]
 fn line_number_column(list_items: &[ListItem]) -> Option<String> {
     list_items
         .iter()
         .filter_map(|item| item.line_number)
         .max()
         .map(|longest| format!("{longest} "))
+}
+
+/// Keep the heights of the rows a frame measured, for PgUp and PgDn. A row that was not
+/// looked at is taken to be one line, until it comes near the screen.
+fn remember_heights(r: &mut AppRenderer, len: usize, measured: &[(usize, f32)], line_height: f32) {
+    if r.cached_row_heights.len() != len {
+        r.cached_row_heights = vec![line_height; len];
+    }
+    if r.cached_line_counts.len() != len {
+        r.cached_line_counts = vec![1; len];
+    }
+    for &(i, height) in measured {
+        r.cached_row_heights[i] = height;
+        r.cached_line_counts[i] = crate::layout::line_count(height, line_height);
+    }
 }
 
 /// Where a line number starts: right-aligned against the row's text at `content_x`, so
@@ -6105,6 +6570,247 @@ mod prefix_display_tests {
         assert_eq!(line_number_x(&fr, 7, 100.0, 1.0), 80.0);
         assert_eq!(line_number_x(&fr, 12, 100.0, 1.0), 70.0);
         assert_eq!(line_number_x(&fr, 120, 100.0, 1.0), 60.0);
+    }
+
+    /// The column that is kept for a list is the one its rows add up to, wherever the
+    /// cursor is.
+    #[test]
+    fn the_kept_column_is_what_all_the_rows_add_up_to() {
+        use super::{RadioType, line_number_column, prefix_for_display, split_label};
+        use crate::app_state::LineNumbers;
+        use sicompass_sdk::ffon::{FfonElement, IdArray};
+        use sicompass_sdk::tags;
+        let fr = crate::text::make_fr_uniform(10.0);
+        let env = crate::style::StyleEnv {
+            base_em: 16.0,
+            base_ch: 8.0,
+            px_scale: 1.0,
+            scheme: crate::style::Scheme::Dark,
+            ..Default::default()
+        };
+        let line = |n: usize| tags::format_input(&format!("{}x", tags::format_src(n)));
+        let lists: [Vec<String>; 5] = [
+            (0..30).map(|i| format!("<input>f{i}</input>")).collect(),
+            vec![
+                "plain".into(),
+                "<checkbox>on".into(),
+                "<link>u</link>l".into(),
+            ],
+            (0..12).map(line).collect(),
+            vec!["no number".into(), line(0), line(998), "after".into()],
+            vec!["<button>b</button>B".into(), "x".into()],
+        ];
+        for list in lists {
+            for numbers in [
+                LineNumbers::None,
+                LineNumbers::Absolute,
+                LineNumbers::Relative,
+            ] {
+                let mut root = FfonElement::new_obj("root");
+                for row in &list {
+                    root.as_obj_mut().unwrap().push(FfonElement::new_str(row));
+                }
+                let mut r = AppRenderer::new();
+                r.ffon = vec![root];
+                r.current_id = IdArray::new();
+                r.current_id.push(0);
+                r.current_id.push(0);
+                r.line_numbers = numbers;
+                crate::list::create_list_current_layer(&mut r);
+                for at in 0..list.len() {
+                    r.list_index = at;
+                    r.current_id.set_last(at);
+                    let items = super::collect_list_items(&r, &env);
+                    let column = super::list_column(&mut r, &fr, 1.0, &env);
+                    let longest = super::longest_line_number(&r, &column);
+                    assert_eq!(
+                        longest.map(|n| format!("{n} ")),
+                        line_number_column(&items),
+                        "{list:?} {numbers:?} on {at}"
+                    );
+                    assert_eq!(
+                        column.has_indicators,
+                        items.iter().any(|item| {
+                            super::get_radio_type(&item.label) != RadioType::None
+                                || get_checkbox_type(&item.label) != CheckboxType::None
+                        })
+                    );
+                    let widest = items
+                        .iter()
+                        .map(|item| {
+                            fr.measure_text_width(
+                                &prefix_for_display(split_label(&item.label).0),
+                                1.0,
+                            )
+                        })
+                        .fold(0.0, f32::max);
+                    assert_eq!(column.plain_px.max(column.numbered_px), widest);
+                }
+            }
+        }
+    }
+
+    fn scroll_rows() -> Vec<crate::app_state::RenderListItem> {
+        let labels = [
+            "-i short.txt",
+            "+i a folder with a name that is too long for one line of this list",
+            "- one\ntwo\nthree",
+            "- \ttab",
+            "- é, ü and 日本 are wider than one byte",
+            "-l a \\<tag\\> that is text",
+            "-p before the picture /p.png and after the picture, which is long",
+            "-p /p.png",
+            "- ",
+            "-",
+            "- The other the",
+        ];
+        (0..120)
+            .map(|n| {
+                let label = labels[n % labels.len()];
+                let mut id = sicompass_sdk::ffon::IdArray::new();
+                for _ in 0..=(n / 7) % 4 + usize::from(n > 0) {
+                    id.push(n);
+                }
+                crate::app_state::RenderListItem {
+                    id,
+                    label: label.to_owned(),
+                    data: label.contains("/p.png").then(|| "/p.png".to_owned()),
+                    nav_path: None,
+                    ext_prefix: None,
+                }
+            })
+            .collect()
+    }
+
+    fn scroll_key(rows: usize, max_w: f32) -> super::ScrollKey {
+        super::ScrollKey {
+            list: 1,
+            rows,
+            scale: 1.0,
+            line_height: 20,
+            max_w,
+            indent_step: 30.0,
+        }
+    }
+
+    /// Scroll mode keeps where its rows are, and measures only the ones that may wrap:
+    /// that has to be where measuring every row puts them.
+    #[test]
+    fn the_kept_scroll_layout_is_where_every_row_measured_is() {
+        let rows = scroll_rows();
+        let fr = crate::text::make_fr_uniform(10.0);
+        for max_w in [1.0, 100.0, 300.0, 5000.0] {
+            let key = scroll_key(rows.len(), max_w);
+            let layout = super::ScrollLayout::of(None, key, &rows, &fr, None, 0..0);
+            let mut y = 0;
+            let mut tops = Vec::new();
+            for (row, &indent) in rows.iter().zip(&layout.indents) {
+                tops.push(y);
+                let width = super::scroll_item_width(max_w, indent);
+                y += super::measure_scroll_item(&fr, row, None, width, 1.0, 20).0 as i32 * 20;
+            }
+            assert_eq!(layout.total_height(), y);
+            assert_eq!(&layout.tops[..rows.len()], tops);
+            for from in (0..y).step_by(7) {
+                let shown: Vec<usize> = (0..rows.len())
+                    .filter(|&i| layout.tops[i + 1] > from && layout.tops[i] < from + 130)
+                    .collect();
+                let between: Vec<usize> = layout.rows_between(from..from + 130).collect();
+                assert_eq!(between, shown, "from {from} at {max_w}");
+            }
+
+            let mut kept = layout.clone();
+            kept.tops[0] = -1;
+            let same = super::ScrollLayout::of(Some(kept.clone()), key, &rows, &fr, None, 0..0);
+            assert_eq!(same.tops, kept.tops, "kept as it was");
+            let other = super::ScrollKey { list: 2, ..key };
+            let new = super::ScrollLayout::of(Some(kept), other, &rows, &fr, None, 0..0);
+            assert_eq!(new.tops, layout.tops, "another list is measured");
+        }
+    }
+
+    /// Rows that come in above what is being read, and matches before the current one,
+    /// leave both where they were on screen.
+    #[test]
+    fn what_is_read_stays_in_place_when_rows_come_in_above_it() {
+        let all = scroll_rows();
+        let some = all.iter().filter(|r| r.id.depth() <= 2);
+        let some: Vec<_> = some.cloned().collect();
+        assert!(some.len() < all.len());
+        let fr = crate::text::make_fr_uniform(10.0);
+        let mut layout =
+            super::ScrollLayout::of(None, scroll_key(some.len(), 300.0), &some, &fr, None, 0..0);
+        layout.search(&fr, &some, "the");
+        let mut r = AppRenderer::new();
+        r.coordinate = crate::app_state::Coordinate::ScrollSearch;
+        r.list_revision = 1;
+        r.total_list = some.clone();
+        r.text_scroll_offset = layout.top(20) + 7;
+        let current = layout.hits.as_ref().unwrap().1.len() / 2;
+        r.scroll_search_current_match = current;
+        let hit = layout.hits.as_ref().unwrap().1[current].clone();
+        r.scroll_layout = Some(layout);
+        let anchor = super::scroll_anchor(&r).unwrap();
+
+        let key = super::ScrollKey {
+            list: 2,
+            ..scroll_key(all.len(), 300.0)
+        };
+        let mut layout = super::ScrollLayout::of(None, key, &all, &fr, None, 0..0);
+        layout.search(&fr, &all, "the");
+        let (offset, now) = anchor.keep(&layout, &all, r.text_scroll_offset, current);
+        let first = layout.rows_between(offset..offset + 1).start;
+        assert_eq!(all[first].id, some[20].id);
+        assert_eq!(offset - layout.top(first), 7);
+        assert!(offset > r.text_scroll_offset && now > current);
+        let same = &layout.hits.as_ref().unwrap().1[now];
+        assert_eq!(all[same.item_idx].id, some[hit.item_idx].id);
+        assert_eq!(same.byte_off, hit.byte_off);
+
+        r.list_revision = 3;
+        assert!(
+            super::scroll_anchor(&r).is_none(),
+            "drawn from another list"
+        );
+    }
+
+    /// The matches of a scroll search are looked for once for a query, and for one letter
+    /// more only where the query was: that has to find what looking everywhere finds.
+    #[test]
+    fn a_scroll_search_typed_letter_by_letter_finds_what_a_new_one_does() {
+        let rows = scroll_rows();
+        let fr = crate::text::make_fr_uniform(10.0);
+        let key = scroll_key(rows.len(), 300.0);
+        let new = || super::ScrollLayout::of(None, key, &rows, &fr, None, 0..0);
+        let mut typed = new();
+        for query in [
+            "", "t", "th", "the", "the p", "th", "日", "日本", "", "O", "xyz", "xyzz", "<tag",
+        ] {
+            typed.search(&fr, &rows, query);
+            let mut fresh = new();
+            fresh.search(&fr, &rows, query);
+            assert_eq!(typed.hits, fresh.hits, "{query:?}");
+
+            let mut every = Vec::new();
+            for i in 0..rows.len() {
+                for seg in typed.segments(&fr, &rows, i) {
+                    for (at, _) in crate::handlers::find_matches_ci(&seg.text, query) {
+                        every.push((i, seg.below_image, at));
+                    }
+                }
+            }
+            let (_, hits) = typed.hits.as_ref().unwrap();
+            let found: Vec<_> = hits
+                .iter()
+                .map(|h| (h.item_idx, h.below_image, h.byte_off))
+                .collect();
+            assert_eq!(found, every, "{query:?}");
+            assert!(hits.is_sorted_by_key(|h| h.virtual_y), "{query:?}");
+            assert_eq!(
+                hits.is_empty(),
+                query.is_empty() || query.starts_with("xyz")
+            );
+        }
     }
 
     /// The number is not part of the label, so a search never finds it and its highlight

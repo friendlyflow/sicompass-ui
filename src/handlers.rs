@@ -396,7 +396,7 @@ fn find_id_path(arr: &[FfonElement], base_id: &IdArray, target: &str) -> Option<
 }
 
 /// Whether the active provider's path is a real filesystem path.
-fn active_path_is_filesystem(r: &AppRenderer) -> bool {
+pub(crate) fn active_path_is_filesystem(r: &AppRenderer) -> bool {
     r.current_id
         .get(0)
         .and_then(|i| r.providers.get(i))
@@ -560,6 +560,11 @@ pub const LINK_LOADING: &str = "Loading…";
 pub fn apply_rendered_pages(r: &mut AppRenderer) -> bool {
     // Only the pages a link here waits for: another renderer in the process
     // (a second window, a parallel test) may be waiting for the rest.
+    // This runs every frame, and the tree can be very large, so the links are only
+    // looked for once a page is there.
+    if !a_page_is_rendered() {
+        return false;
+    }
     let mut waiting = Vec::new();
     collect_waiting_links(&r.ffon, &mut waiting);
     if waiting.is_empty() {
@@ -595,6 +600,16 @@ pub fn apply_rendered_pages(r: &mut AppRenderer) -> bool {
         return true;
     }
     false
+}
+
+/// Whether a renderer plugin has finished a page nobody took yet. Takes none.
+fn a_page_is_rendered() -> bool {
+    let any = std::cell::Cell::new(false);
+    sicompass_sdk::url_fetcher::take_rendered_where(|_| {
+        any.set(true);
+        false
+    });
+    any.get()
 }
 
 /// Every link's URL in one row. A row can hold several, and only the page that was
@@ -1207,8 +1222,9 @@ fn page(r: &mut AppRenderer, down: bool) {
                     let cursor = r.current_id.last().unwrap_or(0).min(len - 1);
                     let new_id = page_list(r, cursor, len, down);
                     let view = (r.scroll_offset_exact, r.scroll_offset);
+                    let from = r.current_id.clone();
                     r.current_id.set_last(new_id);
-                    list::create_list_current_layer(r);
+                    list::cursor_moved(r, &from);
                     // Rebuilding the list may reset the view: keep the page's.
                     (r.scroll_offset_exact, r.scroll_offset) = view;
                 }
@@ -1505,142 +1521,19 @@ pub fn handle_s(r: &mut AppRenderer) {
     if r.manual_scroll {
         r.manual_index = r.list_index;
     } else {
-        prefetch_subtree(r);
+        crate::scroll_fill::start(r);
     }
+    let level = list::set_level_aside(r);
     r.previous_coordinate = r.coordinate;
     r.coordinate = Coordinate::Scroll;
     r.speak_mode_change(None);
     // Rebuild the list as the recursive flatten of the current list + sublists.
     list::create_list_current_layer(r);
+    r.level_aside = level;
+    crate::scroll_fill::shown(r);
     r.text_scroll_offset = -1; // sentinel: renderer computes initial offset (selected item at top)
     r.text_scroll_total_height = 0;
     r.needs_redraw = true;
-}
-
-/// How far scroll mode's prefetch walks below the current list, in levels.
-const SCROLL_PREFETCH_MAX_DEPTH: usize = 4;
-/// The prefetch stops fetching once the tree under the current list holds
-/// this many elements.
-const SCROLL_PREFETCH_MAX_ELEMENTS: usize = 5000;
-/// Wall-clock budget for the prefetch. Checked before each fetch: the app
-/// waits on every provider call, so one slow call can still overrun it.
-const SCROLL_PREFETCH_BUDGET: std::time::Duration = std::time::Duration::from_millis(500);
-
-/// Load the levels under the current list that the user has not opened yet,
-/// so scroll mode can show them flattened, and Ctrl+F can find them when the
-/// provider has no walk of its own ([`crate::live_search`]).
-///
-/// Most providers hand a folder, room or note over as an `Obj` with no
-/// children and fill it on Right (`navigate_right_raw`). Scroll mode and
-/// extended search only use what is in the tree, so without this they reach
-/// one level for them. Each empty `Obj` is fetched the way Right does it (`push_path`,
-/// `fetch`, `pop_path`) and the result grafted on, breadth first, so the
-/// levels nearest the cursor fill before the caps above stop the walk.
-///
-/// Skipped where a fetch would not be a plain read of that level: a provider
-/// that opts out (`allows_scroll_prefetch`), one whose `fetch` ignores the path
-/// (`fetch_ignores_path`), a session view (its `fetch` returns the whole
-/// conversation at any depth, and a session row opens a view rather than a
-/// level), `<link>` objects (a web fetch) and `meta`.
-/// An `Obj` that comes back empty stays empty, without Right's `i`
-/// placeholder, so scroll mode does not list it; Right still fetches it.
-pub(crate) fn prefetch_subtree(r: &mut AppRenderer) {
-    use std::collections::VecDeque;
-
-    let Some(provider_idx) =
-        crate::provider::active_provider_index(r).filter(|&i| i < r.providers.len())
-    else {
-        return;
-    };
-    let provider = r.providers[provider_idx].as_ref();
-    if r.current_id.depth() < 2
-        || !provider.allows_scroll_prefetch()
-        || crate::provider::fetch_ignores_path(provider)
-        || in_session_view(r)
-    {
-        return;
-    }
-    let use_input_name = active_path_is_filesystem(r);
-    let path_before = crate::provider::current_path(r).to_owned();
-    let started = std::time::Instant::now();
-
-    // An `Obj` worth visiting: its id and the segments from the current list
-    // down to it.
-    let visit = |key: &str| !tags::has_link(key) && key != "meta";
-    let mut queue: VecDeque<(IdArray, Vec<RowSegment>)> = VecDeque::new();
-    let mut elements = 0;
-    if let Some(list) = get_ffon_at_id(&r.ffon, &r.current_id) {
-        elements += list.len();
-        let texts = LevelTexts::of(list, use_input_name);
-        for (i, elem) in list.iter().enumerate() {
-            if let FfonElement::Obj(o) = elem
-                && visit(&o.key)
-            {
-                let mut id = r.current_id.clone();
-                id.set_last(i);
-                queue.push_back((id, vec![texts.segment(&o.key)]));
-            }
-        }
-    }
-
-    while let Some((id, segments)) = queue.pop_front() {
-        let last = id.last().unwrap_or(0);
-        let loaded = matches!(
-            get_ffon_at_id(&r.ffon, &id).and_then(|s| s.get(last)),
-            Some(FfonElement::Obj(o)) if !o.children.is_empty()
-        );
-        if !loaded {
-            if elements >= SCROLL_PREFETCH_MAX_ELEMENTS
-                || started.elapsed() >= SCROLL_PREFETCH_BUDGET
-            {
-                break;
-            }
-            for segment in &segments {
-                crate::provider::push_row(r, segment);
-            }
-            let children = r.providers[provider_idx].fetch();
-            let _ = r.providers[provider_idx].take_error();
-            for _ in &segments {
-                crate::provider::pop_path(r);
-            }
-            if children.is_empty() {
-                continue;
-            }
-            if let Some(siblings) = crate::provider::get_ffon_at_id_mut(&mut r.ffon, &id)
-                && let Some(FfonElement::Obj(obj)) = siblings.get_mut(last)
-            {
-                obj.children = children;
-            }
-        }
-        let Some(FfonElement::Obj(obj)) = get_ffon_at_id(&r.ffon, &id).and_then(|s| s.get(last))
-        else {
-            continue;
-        };
-        if !loaded {
-            elements += obj.children.len();
-        }
-        if segments.len() >= SCROLL_PREFETCH_MAX_DEPTH {
-            continue;
-        }
-        let texts = LevelTexts::of(&obj.children, use_input_name);
-        for (i, child) in obj.children.iter().enumerate() {
-            if let FfonElement::Obj(o) = child
-                && visit(&o.key)
-            {
-                let mut child_id = id.clone();
-                child_id.push(i);
-                let mut child_segments = segments.clone();
-                child_segments.push(texts.segment(&o.key));
-                queue.push_back((child_id, child_segments));
-            }
-        }
-    }
-
-    // Every push above was popped, but a provider whose `pop_path` does not
-    // undo its `push_path` exactly would leave the user somewhere else.
-    if crate::provider::current_path(r) != path_before {
-        crate::provider::set_provider_path(r, &path_before);
-    }
 }
 
 /// Enter in a scroll sub-mode — navigate to the highlighted element in General
@@ -1769,7 +1662,7 @@ pub fn handle_tab(r: &mut AppRenderer) {
             r.coordinate = Coordinate::SimpleSearch;
             r.search_string.clear();
             r.cursor_position = 0;
-            list::create_list_current_layer(r);
+            list::show_current_layer(r);
             let ctx = r
                 .current_list_item()
                 .map(|it| crate::accesskit_sdl::label_to_speech(&it.label));
@@ -3461,7 +3354,7 @@ pub fn handle_enter_search(r: &mut AppRenderer) {
     r.coordinate = r.previous_coordinate;
     r.speak_mode_change(None);
     r.search_string.clear();
-    list::create_list_current_layer(r);
+    list::show_current_layer(r);
     // The Ctrl+O open dialog is still filtered at this point (the flag is only
     // cleared once the file loads), so the raw index is not a list position.
     r.sync_list_index_from_current_id();
@@ -4979,7 +4872,7 @@ pub fn handle_escape(r: &mut AppRenderer) {
             r.speak_mode_change(None);
             r.search_string.clear();
             r.current_id = r.search_origin_id.clone();
-            list::create_list_current_layer(r);
+            list::show_current_layer(r);
             r.list_index = if r.search_in_manual {
                 r.manual_index
             } else {
@@ -4998,7 +4891,7 @@ pub fn handle_escape(r: &mut AppRenderer) {
             r.input_buffer.clear();
             r.cursor_position = 0;
             r.current_id = r.search_origin_id.clone();
-            list::create_list_current_layer(r);
+            list::show_current_layer(r);
             r.list_index = if r.search_in_manual {
                 r.manual_index
             } else {
@@ -5091,9 +4984,9 @@ pub fn handle_escape(r: &mut AppRenderer) {
             r.coordinate = r.previous_coordinate;
             r.text_scroll_offset = 0;
             r.text_scroll_total_height = 0;
-            // Rebuild the plain current-layer list — total_list still holds the
+            // Back to the plain current-layer list — total_list still holds the
             // recursively-flattened scroll list otherwise.
-            list::create_list_current_layer(r);
+            list::take_level_back(r);
             if r.coordinate == Coordinate::Manual {
                 r.list_index = r.manual_index;
             }
@@ -5186,9 +5079,7 @@ pub fn handle_input(r: &mut AppRenderer, text: &str) {
             let pos = r.cursor_position.min(r.search_string.len());
             r.search_string.insert_str(pos, text);
             r.cursor_position = pos + text.len();
-            let search = r.search_string.clone();
-            list::create_list_current_layer(r);
-            list::populate_list_current_layer(r, &search);
+            list::search_current_layer(r);
             r.list_index = 0;
             r.sync_current_id_from_list();
             r.speak_typed_then_element(text);
@@ -5310,9 +5201,7 @@ pub fn handle_backspace(r: &mut AppRenderer) {
                     .unwrap_or(0);
                 r.search_string.replace_range(new_pos..pos, "");
                 r.cursor_position = new_pos;
-                let search = r.search_string.clone();
-                list::create_list_current_layer(r);
-                list::populate_list_current_layer(r, &search);
+                list::search_current_layer(r);
                 r.list_index = 0;
                 r.sync_current_id_from_list();
                 r.speak_current_element();
@@ -6695,6 +6584,7 @@ pub fn handle_home(r: &mut AppRenderer) {
         }
         Coordinate::General => {
             let before = focused_label(r);
+            let from = r.current_id.clone();
             let now = sdl_ticks();
             if now.saturating_sub(r.last_keypress_time) <= DELTA_MS
                 && r.current_id.depth() > r.top_depth()
@@ -6718,7 +6608,7 @@ pub fn handle_home(r: &mut AppRenderer) {
                 r.current_id.set_last(0);
             }
             r.last_keypress_time = now;
-            list::create_list_current_layer(r);
+            list::cursor_moved(r, &from);
             // Show the list from the top so all items above the cursor remain
             // visible. The renderer snaps forward only if the cursor would
             // otherwise be off-screen, so this stays correct for very long
@@ -6762,8 +6652,9 @@ pub fn handle_end(r: &mut AppRenderer) {
             let before = focused_label(r);
             if let Some(slice) = sicompass_sdk::ffon::get_ffon_at_id(&r.ffon, &r.current_id) {
                 let max_id = slice.len().saturating_sub(1);
+                let from = r.current_id.clone();
                 r.current_id.set_last(max_id);
-                list::create_list_current_layer(r);
+                list::cursor_moved(r, &from);
                 r.scroll_offset = -1;
             }
             speak_if_unchanged(r, before);
@@ -7143,16 +7034,12 @@ fn maybe_update_search(r: &mut AppRenderer) {
             list::create_list_current_layer(r);
             list::refilter_command(r);
         }
-        Coordinate::SimpleSearch | Coordinate::TabSwitcher | Coordinate::Meta => {
-            let s = match r.coordinate.base() {
-                Coordinate::SimpleSearch => r.search_string.clone(),
-                _ => r.input_buffer.clone(),
-            };
+        Coordinate::SimpleSearch => list::search_current_layer(r),
+        Coordinate::TabSwitcher | Coordinate::Meta => {
+            let s = r.input_buffer.clone();
             list::create_list_current_layer(r);
             list::populate_list_current_layer(r, &s);
-            if matches!(r.coordinate, Coordinate::TabSwitcher | Coordinate::Meta) {
-                r.list_index = 0;
-            }
+            r.list_index = 0;
         }
         Coordinate::ExtendedSearch => {
             let s = r.input_buffer.clone();
@@ -7949,12 +7836,27 @@ pub(crate) fn find_matches_ci(text: &str, query: &str) -> Vec<(usize, usize)> {
     if query.is_empty() {
         return Vec::new();
     }
+    let query_lower = query.to_lowercase();
+    if text.is_ascii() {
+        // A letter is a byte here, in lower case too. A search looks at every row of a
+        // list, and most rows are like this.
+        let mut matches = Vec::new();
+        if !query_lower.is_ascii() {
+            return matches;
+        }
+        let text = text.to_ascii_lowercase();
+        let mut from = 0;
+        while let Some(at) = text[from..].find(query_lower.as_str()) {
+            matches.push((from + at, query_lower.len()));
+            from += at + 1;
+        }
+        return matches;
+    }
     // Per original char: (byte offset, byte length, lowercased form).
     let chars: Vec<(usize, usize, String)> = text
         .char_indices()
         .map(|(i, c)| (i, c.len_utf8(), c.to_lowercase().collect::<String>()))
         .collect();
-    let query_lower = query.to_lowercase();
     let mut matches = Vec::new();
     for start in 0..chars.len() {
         let mut q = query_lower.as_str();
@@ -8151,10 +8053,7 @@ pub fn handle_ctrl_f(r: &mut AppRenderer) {
             r.list_index = if r.search_in_manual {
                 r.manual_index
             } else {
-                r.total_list
-                    .iter()
-                    .position(|it| it.id == r.current_id)
-                    .unwrap_or(0)
+                list::row_of_cursor(r).unwrap_or(0)
             };
             let ctx = r
                 .current_list_item()
@@ -8780,11 +8679,9 @@ pub fn handle_search_left(r: &mut AppRenderer) {
                 r.cursor_position = 0;
                 list::create_list_current_layer(r);
             }
-            r.list_index = r
-                .current_id
-                .last()
-                .unwrap_or(0)
-                .min(r.active_list_len().saturating_sub(1));
+            // The folder just left. In an extended search the rows of the folders above
+            // it that were opened before come in between.
+            r.list_index = list::row_of_cursor(r).unwrap_or(0);
             record_search_exit_navigation(
                 r,
                 search_from_id,
@@ -9874,6 +9771,7 @@ pub fn handle_tab_select_9(r: &mut AppRenderer) {
 mod tests {
     use super::*;
     use crate::app_state::AppRenderer;
+    use crate::scroll_fill::{SCROLL_PREFETCH_MAX_DEPTH, SCROLL_PREFETCH_MAX_ELEMENTS};
     use sicompass_sdk::ffon::{FfonElement, IdArray};
 
     // ---- where Enter on a Ctrl+F result goes ----------------------------------
@@ -12180,6 +12078,85 @@ mod tests {
         assert_eq!(crate::provider::current_path(&r), "/");
     }
 
+    /// With no more room in the first frame than one fetch, the page opens with that, and
+    /// the frames after it load the rest: the same page, and the same fetches.
+    #[test]
+    fn scroll_mode_loads_the_levels_below_over_several_frames() {
+        let (mut r, fetched) = lazy_renderer(folders, true);
+        let (mut whole, all) = lazy_renderer(folders, true);
+        handle_s(&mut whole);
+
+        crate::scroll_fill::start_for(&mut r, std::time::Duration::ZERO);
+        r.coordinate = Coordinate::Scroll;
+        list::create_list_current_layer(&mut r);
+        crate::scroll_fill::shown(&mut r);
+        assert_eq!(*fetched.lock().unwrap(), ["/docs"]);
+        assert!(labels(&r).iter().any(|l| l.contains("readme")));
+        assert!(!labels(&r).iter().any(|l| l.contains("draft one")));
+
+        r.error_message = "shown".to_owned();
+        let mut frames = 0;
+        while r.scroll_fill.is_some() {
+            crate::scroll_fill::drain_for(&mut r, std::time::Duration::ZERO);
+            assert_eq!(crate::provider::current_path(&r), "/");
+            frames += 1;
+            assert!(frames < 10, "the walk ends");
+        }
+        assert!(frames > 1);
+        assert_eq!(*fetched.lock().unwrap(), *all.lock().unwrap());
+        assert_eq!(labels(&r), labels(&whole));
+        assert_eq!(r.error_message, "shown", "loading takes no message away");
+    }
+
+    /// Leaving scroll mode, or another list under it, ends the loading.
+    #[test]
+    fn scroll_mode_stops_loading_when_it_is_left() {
+        for refresh in [false, true] {
+            let (mut r, fetched) = lazy_renderer(folders, true);
+            crate::scroll_fill::start_for(&mut r, std::time::Duration::ZERO);
+            r.previous_coordinate = Coordinate::General;
+            r.coordinate = Coordinate::Scroll;
+            list::create_list_current_layer(&mut r);
+            crate::scroll_fill::shown(&mut r);
+            if refresh {
+                list::create_list_current_layer(&mut r);
+            } else {
+                handle_escape(&mut r);
+            }
+            crate::scroll_fill::drain_for(&mut r, std::time::Duration::ZERO);
+            assert!(r.scroll_fill.is_none());
+            assert_eq!(fetched.lock().unwrap().len(), 1);
+        }
+    }
+
+    /// Escape shows the rows scroll mode was opened on without building them again, unless
+    /// loading a folder changed what its row says.
+    #[test]
+    fn leaving_scroll_mode_brings_the_list_back() {
+        let (mut r, _) = lazy_renderer(folders, false);
+        let (before, built) = (labels(&r), r.list_revision);
+        handle_down(&mut r);
+        handle_s(&mut r);
+        assert_ne!(r.list_revision, built);
+        handle_escape(&mut r);
+        assert_eq!((labels(&r), r.list_revision), (before.clone(), built));
+        assert_eq!(r.list_index, 1);
+        handle_s(&mut r);
+        assert!(
+            r.list_revision > built + 1,
+            "no list has the number of another"
+        );
+        handle_escape(&mut r);
+
+        handle_s(&mut r);
+        let rows = &mut r.ffon[0].as_obj_mut().unwrap().children;
+        rows[1] = FfonElement::new_obj("renamed");
+        handle_escape(&mut r);
+        assert_eq!(labels(&r)[1], "+ renamed");
+        assert_eq!(labels(&r)[2..], before[2..]);
+        assert!(r.list_revision > built);
+    }
+
     // -----------------------------------------------------------------------
     // Ctrl+F below what the user has opened
     // -----------------------------------------------------------------------
@@ -12311,7 +12288,7 @@ mod tests {
     }
 
     /// The walk's first two batches: what the tree already shows ("docs") is
-    /// left out, the rest comes after the tree's rows with its breadcrumb.
+    /// left out, the rest is added with its breadcrumb.
     fn two_batches() -> std::collections::VecDeque<Vec<sicompass_sdk::SearchResultItem>> {
         std::collections::VecDeque::from([
             vec![
@@ -12339,7 +12316,7 @@ mod tests {
         assert_eq!(r.current_list_item().unwrap().label, "+ docs");
     }
 
-    /// What the walk finds is added as it arrives, after the tree's rows.
+    /// What the walk finds is added as it arrives, under its folder.
     #[test]
     fn the_walks_rows_arrive_frame_by_frame() {
         let (mut r, log) = walk_renderer(true);
@@ -12348,7 +12325,8 @@ mod tests {
         let tree_rows = r.total_list.len();
         crate::live_search::drain(&mut r);
         assert_eq!(r.total_list.len(), tree_rows + 1, "{:?}", labels(&r));
-        let readme = r.total_list.last().unwrap();
+        assert_eq!(r.total_list[1].label, "+ docs");
+        let readme = &r.total_list[2];
         assert_eq!(readme.label, "- readme");
         assert_eq!(readme.data.as_deref(), Some("docs > "));
         assert_eq!(readme.nav_path.as_deref(), Some("/docs/readme"));
@@ -12364,6 +12342,221 @@ mod tests {
                 .iter()
                 .any(|&i| r.total_list[i].label == "- draft one")
         );
+    }
+
+    /// The rows as the search shows them, breadcrumb first.
+    fn shown(r: &AppRenderer) -> Vec<String> {
+        r.total_list
+            .iter()
+            .map(|it| {
+                let name = sicompass_sdk::tags::strip_display(&it.label);
+                format!("{}{name}", it.data.as_deref().unwrap_or_default())
+            })
+            .collect()
+    }
+
+    /// A walk that goes level by level still reads depth first: what is in a
+    /// folder comes under it, before the folder's next sibling.
+    #[test]
+    fn the_walks_rows_come_under_their_folder() {
+        let (mut r, log) = walk_renderer(true);
+        log.lock().unwrap().batches = std::collections::VecDeque::from([
+            vec![
+                found("+ docs", "", "/docs"),
+                found("+ empty", "", "/empty"),
+                found("+ drafts", "docs > ", "/docs/drafts"),
+                found("- readme", "docs > ", "/docs/readme"),
+                found("- new", "empty > ", "/empty/new"),
+            ],
+            vec![found(
+                "- draft one",
+                "docs > drafts > ",
+                "/docs/drafts/draft one",
+            )],
+        ]);
+        handle_ctrl_f(&mut r);
+        crate::live_search::drain(&mut r);
+        crate::live_search::take_next_frame(&mut r);
+        crate::live_search::drain(&mut r);
+        let want = [
+            "- top file",
+            "+ docs",
+            "docs > + drafts",
+            "docs > drafts > - draft one",
+            "docs > - readme",
+            "+ empty",
+            "empty > - new",
+        ];
+        assert_eq!(shown(&r)[..want.len()], want);
+        assert_eq!(r.total_list.len(), want.len() + 1, "and the link");
+        // The same after a rebuild from the tree.
+        list::create_list_extended_search(&mut r);
+        assert_eq!(shown(&r)[..want.len()], want);
+    }
+
+    /// In a folder the user opened before, what the walk found below it comes
+    /// under the rows the tree has.
+    #[test]
+    fn the_walks_rows_come_under_folders_the_tree_already_shows() {
+        let (mut r, log) = walk_renderer(true);
+        let docs = &mut r.ffon[0].as_obj_mut().unwrap().children[1];
+        docs.as_obj_mut().unwrap().children = folders("/docs");
+        log.lock().unwrap().batches = two_batches();
+        handle_ctrl_f(&mut r);
+        crate::live_search::drain(&mut r);
+        crate::live_search::take_next_frame(&mut r);
+        crate::live_search::drain(&mut r);
+        assert_eq!(
+            shown(&r)[1..5],
+            [
+                "+ docs",
+                "docs > + drafts",
+                "docs > drafts > - draft one",
+                "docs > - readme",
+            ]
+        );
+    }
+
+    /// Left inside the search lands on the folder it came out of, also when a folder above
+    /// that one was opened before, whose rows come in between.
+    #[test]
+    fn left_inside_the_search_lands_on_the_folder_it_left() {
+        for walks in [true, false] {
+            let (mut r, _) = walk_renderer(walks);
+            let docs = &mut r.ffon[0].as_obj_mut().unwrap().children[1];
+            docs.as_obj_mut().unwrap().children = folders("/docs");
+            r.current_id.set_last(2);
+            list::create_list_current_layer(&mut r);
+            assert!(navigate_right_raw(&mut r), "into empty");
+            list::create_list_current_layer(&mut r);
+            handle_ctrl_f(&mut r);
+            handle_search_left(&mut r);
+            assert_eq!(r.coordinate, Coordinate::ExtendedSearch);
+            assert_eq!(r.current_list_item().unwrap().label, "+ empty");
+        }
+    }
+
+    /// Up and Down leave the list as it is, and are where a rebuild would put them. After
+    /// a change the list does not show yet, it is built again.
+    #[test]
+    fn arrows_do_not_build_the_list_again() {
+        let (mut r, _) = walk_renderer(true);
+        let built = r.list_revision;
+        r.error_message = "old".to_owned();
+        for (down, want) in [(true, 2), (true, 3), (true, 3), (false, 2)] {
+            if down {
+                handle_down(&mut r);
+            } else {
+                handle_up(&mut r);
+            }
+            assert_eq!((r.list_index, r.current_id.last()), (want, Some(want)));
+        }
+        handle_end(&mut r);
+        assert_eq!((r.list_index, r.current_id.last()), (3, Some(3)));
+        handle_page_up(&mut r);
+        handle_home(&mut r);
+        assert_eq!((r.list_index, r.current_id.last()), (0, Some(0)));
+        handle_down(&mut r);
+        handle_down(&mut r);
+        assert_eq!(r.list_revision, built, "nothing in the list changed");
+        assert!(r.error_message.is_empty());
+
+        let rows = &mut r.ffon[0].as_obj_mut().unwrap().children;
+        rows[1] = FfonElement::new_str("renamed");
+        handle_up(&mut r);
+        assert!(r.list_revision > built);
+        assert_eq!(r.current_list_item().unwrap().label, "- renamed");
+    }
+
+    /// `f`, what is typed in it and Escape only filter the rows that are there: building
+    /// them again is slow in a long list. A tree that changed is still read again.
+    #[test]
+    fn a_simple_search_does_not_build_the_list_again() {
+        let (mut r, _) = walk_renderer(true);
+        let built = r.list_revision;
+        let at = r.current_id.clone();
+        let all = r.total_list.len();
+        r.error_message = "old".to_owned();
+        handle_tab(&mut r);
+        assert_eq!(r.coordinate, Coordinate::SimpleSearch);
+        assert!(r.error_message.is_empty());
+        assert_eq!(
+            (r.active_list_len(), r.list_index),
+            (all, at.last().unwrap())
+        );
+        let last = r.total_list.last().unwrap().label.clone();
+        let letters: Vec<String> = last.chars().skip(2).map(String::from).collect();
+        for letter in &letters {
+            handle_input(&mut r, letter);
+        }
+        assert!(r.active_list_len() < all);
+        assert_eq!(r.current_list_item().unwrap().label, last);
+        handle_backspace(&mut r);
+        assert_eq!(r.current_list_item().unwrap().label, last);
+        handle_escape(&mut r);
+        assert_eq!(r.current_id, at);
+        assert_eq!(
+            (r.active_list_len(), r.list_index),
+            (all, at.last().unwrap())
+        );
+        assert!(r.fuzzy_match_positions.is_empty());
+
+        handle_tab(&mut r);
+        for letter in &letters {
+            handle_input(&mut r, letter);
+        }
+        handle_enter_search(&mut r);
+        assert_eq!(r.current_list_item().unwrap().label, last);
+        assert_eq!((r.active_list_len(), r.list_index), (all, all - 1));
+        assert_eq!(r.list_revision, built, "the rows stayed the same");
+
+        let rows = &mut r.ffon[0].as_obj_mut().unwrap().children;
+        *rows.last_mut().unwrap() = FfonElement::new_str("renamed");
+        handle_tab(&mut r);
+        assert!(r.list_revision > built);
+        assert_eq!(r.current_list_item().unwrap().label, "- renamed");
+    }
+
+    /// A row found before its folder goes under it once that is found too, and
+    /// one whose folder never is comes last.
+    #[test]
+    fn a_row_found_before_its_folder_still_goes_under_it() {
+        let (mut r, log) = walk_renderer(true);
+        log.lock().unwrap().batches = std::collections::VecDeque::from([
+            vec![
+                found("- lost", "gone > ", "/gone/lost"),
+                found("- draft one", "docs > drafts > ", "/docs/drafts/draft one"),
+            ],
+            vec![found("+ drafts", "docs > ", "/docs/drafts")],
+        ]);
+        handle_ctrl_f(&mut r);
+        crate::live_search::drain(&mut r);
+        crate::live_search::take_next_frame(&mut r);
+        crate::live_search::drain(&mut r);
+        assert_eq!(
+            shown(&r)[1..4],
+            ["+ docs", "docs > + drafts", "docs > drafts > - draft one"]
+        );
+        assert_eq!(shown(&r).last().unwrap(), "gone > - lost");
+    }
+
+    /// Rows that come in above the cursor leave it on its row, and that row
+    /// where it is on the screen.
+    #[test]
+    fn rows_placed_above_the_cursor_do_not_move_it() {
+        let (mut r, log) = walk_renderer(true);
+        log.lock().unwrap().batches = two_batches();
+        r.current_id.set_last(2);
+        r.list_index = 2;
+        handle_ctrl_f(&mut r);
+        assert_eq!(r.current_list_item().unwrap().label, "+ empty");
+        let above = r.list_index as i32 - r.scroll_offset;
+        crate::live_search::drain(&mut r);
+        crate::live_search::take_next_frame(&mut r);
+        crate::live_search::drain(&mut r);
+        assert_eq!(r.current_list_item().unwrap().label, "+ empty");
+        assert_eq!(r.list_index, 3, "readme came in above it");
+        assert_eq!(r.list_index as i32 - r.scroll_offset, above);
     }
 
     /// Rows arriving while the user has typed a query are filtered too, and the
@@ -12954,6 +13147,23 @@ mod tests {
         );
         assert_eq!(find_matches_ci("abc", "xyz"), vec![]);
         assert_eq!(find_matches_ci("abc", ""), vec![]);
+    }
+
+    /// Plain text is searched a quicker way than text with other letters in it.
+    #[test]
+    fn find_matches_ci_is_the_same_for_plain_text() {
+        for text in ["aAaa b", "The other THE", "", "-", "kK"] {
+            for query in ["a", "aa", "the", "E", "é", "\u{212a}", "x", " "] {
+                assert_eq!(
+                    find_matches_ci(text, query),
+                    find_matches_ci(&format!("{text}é"), query)
+                        .into_iter()
+                        .filter(|(at, len)| at + len <= text.len())
+                        .collect::<Vec<_>>(),
+                    "{query:?} in {text:?}"
+                );
+            }
+        }
     }
 
     #[test]

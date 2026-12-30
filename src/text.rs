@@ -2149,6 +2149,12 @@ impl FontRenderer {
         text.chars().map(|ch| self.advance(ch) * scale).sum()
     }
 
+    /// The widest advance of a letter, digit or sign on the keyboard: a line of them is
+    /// at most as long as that many of it.
+    pub(crate) fn widest_ascii_advance(&self) -> f32 {
+        (' '..='~').map(|ch| self.advance(ch)).fold(0.0, f32::max)
+    }
+
     /// Pixel offset, within a [`CaretWindow`] over `source`, of source byte
     /// offset `b`. Offsets before the window start clamp to its left edge.
     pub fn window_offset_x(&self, window: &CaretWindow, source: &str, b: usize, scale: f32) -> f32 {

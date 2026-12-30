@@ -50,6 +50,7 @@ pub mod pointer;
 pub mod provider;
 pub mod rectangle;
 pub mod registry;
+pub mod scroll_fill;
 pub mod session_mode;
 pub mod shaders;
 pub mod shortcuts;

@@ -152,6 +152,12 @@ pub fn update_state(r: &mut AppRenderer, task: Task, history: History) {
         sync_provider_children(r, &target);
     }
 
+    // Up and Down change nothing in the list, only where the cursor is in it.
+    if matches!(task, Task::ArrowUp | Task::ArrowDown) {
+        let from = r.previous_id.clone();
+        list::cursor_moved(r, &from);
+        return;
+    }
     list::create_list_current_layer(r);
 }
 

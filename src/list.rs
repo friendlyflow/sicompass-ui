@@ -15,12 +15,179 @@ use sicompass_sdk::timeline::{ChatOpKind, FsSideEffect, ImapOpKind, TimelineEntr
 // Public API
 // ---------------------------------------------------------------------------
 
+/// Say that `total_list` or its filter was built, so what is worked out from the whole
+/// list and kept is worked out again. Every place that builds one calls it.
+pub(crate) fn rows_changed(renderer: &mut AppRenderer) {
+    renderer.last_list_revision += 1;
+    renderer.list_revision = renderer.last_list_revision;
+    renderer.list_is_level = false;
+    renderer.filter_query.clear();
+    renderer.level_aside = None;
+}
+
+/// The place in the list of the row for the element at `current_id`. In a list that
+/// shows the levels below too, its own index does not say where it is.
+pub(crate) fn row_of_cursor(renderer: &AppRenderer) -> Option<usize> {
+    renderer
+        .total_list
+        .iter()
+        .position(|row| row.id == renderer.current_id)
+}
+
+/// Follow a move of `current_id` from `from` within the list on screen (Up, Down, a page
+/// key). The list is only built again when it is not the one the cursor is in as it is
+/// now: a move changes nothing in it, and it can be very long.
+pub(crate) fn cursor_moved(renderer: &mut AppRenderer, from: &IdArray) {
+    if !follow_cursor(renderer, from) {
+        create_list_current_layer(renderer);
+    }
+}
+
+/// [`cursor_moved`] in the list on screen. `false`, having done nothing, when that may
+/// not be the list the cursor is in.
+fn follow_cursor(renderer: &mut AppRenderer, from: &IdArray) -> bool {
+    if renderer.coordinate.base() != Coordinate::General
+        || !renderer.search_string.is_empty()
+        || !renderer.filtered_list_indices.is_empty()
+        || !holds_current_layer(renderer, from)
+    {
+        return false;
+    }
+    renderer.list_index = renderer.current_id.last().unwrap_or(0);
+    renderer.error_message.clear();
+    renderer.coordinate = crate::handlers::rest_coordinate(renderer);
+    true
+}
+
+/// Whether `total_list` holds the level the cursor is on as the tree has it now, so it
+/// need not be built again. It is as long as the level, and its ends, the cursor's row
+/// and `also` are still what the level says.
+fn holds_current_layer(renderer: &mut AppRenderer, also: &IdArray) -> bool {
+    if !renderer.list_is_level
+        || renderer.pending_file_browser_open
+        || !matches!(
+            renderer.coordinate.base(),
+            Coordinate::General | Coordinate::SimpleSearch
+        )
+    {
+        return false;
+    }
+    let scope = markup_scope(renderer);
+    let parent_has_radio = check_parent_has_radio(renderer);
+    let Some(rows) = get_ffon_at_id(&renderer.ffon, &renderer.current_id) else {
+        return false;
+    };
+    let shows = |id: &IdArray| {
+        let Some(at) = id.last() else {
+            return false;
+        };
+        renderer
+            .total_list
+            .get(at)
+            .zip(rows.get(at))
+            .is_some_and(|(row, elem)| {
+                row.id == *id && row.label == scope.label(id, elem, parent_has_radio)
+            })
+    };
+    let end = |at: usize| {
+        let mut id = renderer.current_id.clone();
+        id.set_last(at);
+        id
+    };
+    !rows.is_empty()
+        && renderer.total_list.len() == rows.len()
+        && shows(&renderer.current_id)
+        && shows(also)
+        && shows(&end(0))
+        && shows(&end(rows.len() - 1))
+}
+
+/// The rows of the level the cursor is on, put aside while scroll mode shows the levels
+/// below it too, and which `list_revision` they are.
+pub(crate) type LevelAside = (Vec<RenderListItem>, u64);
+
+/// Scroll mode opens: put the level on screen aside, if that is what the list holds.
+pub(crate) fn set_level_aside(renderer: &mut AppRenderer) -> Option<LevelAside> {
+    let at = renderer.current_id.clone();
+    (renderer.search_string.is_empty()
+        && renderer.filtered_list_indices.is_empty()
+        && holds_current_layer(renderer, &at))
+    .then(|| {
+        (
+            std::mem::take(&mut renderer.total_list),
+            renderer.list_revision,
+        )
+    })
+}
+
+/// Scroll mode closes: show the level again, the rows put aside if they still are it.
+pub(crate) fn take_level_back(renderer: &mut AppRenderer) {
+    if let Some((rows, revision)) = renderer.level_aside.take() {
+        // A folder that was loaded meanwhile can have another mark in front of it.
+        let scope = markup_scope(renderer);
+        let parent_has_radio = check_parent_has_radio(renderer);
+        let same = get_ffon_at_id(&renderer.ffon, &renderer.current_id).is_some_and(|level| {
+            level.len() == rows.len()
+                && level.iter().zip(&rows).all(|(elem, row)| match elem {
+                    FfonElement::Obj(o) if !o.children.is_empty() => {
+                        row.label == scope.label(&row.id, elem, parent_has_radio)
+                    }
+                    _ => true,
+                })
+        });
+        if same {
+            renderer.total_list = rows;
+            renderer.list_revision = revision;
+            renderer.list_is_level = true;
+        }
+    }
+    show_current_layer(renderer);
+}
+
+/// Show the level the cursor is on, whole: [`create_list_current_layer`], except that a
+/// list that already holds it is kept. Into a search and out of it the rows stay the
+/// same, and there can be very many.
+pub(crate) fn show_current_layer(renderer: &mut AppRenderer) {
+    let at = renderer.current_id.clone();
+    if !renderer.search_string.is_empty()
+        || renderer.search_in_manual
+        || !holds_current_layer(renderer, &at)
+    {
+        create_list_current_layer(renderer);
+        return;
+    }
+    populate_list_current_layer(renderer, "");
+    renderer.error_message.clear();
+    if renderer.coordinate.is_general() {
+        renderer.coordinate = crate::handlers::rest_coordinate(renderer);
+    }
+    renderer.list_index = at.last().unwrap_or(0);
+}
+
+/// Filter the level the cursor is on by `search_string`, which a key just changed.
+pub(crate) fn search_current_layer(renderer: &mut AppRenderer) {
+    let search = renderer.search_string.clone();
+    let at = renderer.current_id.clone();
+    if !renderer.search_in_manual && holds_current_layer(renderer, &at) {
+        renderer.error_message.clear();
+        renderer.list_index = at.last().unwrap_or(0);
+        populate_list_current_layer(renderer, &search);
+        return;
+    }
+    create_list_current_layer(renderer);
+    // Building the list filters it too, but not that of the manual.
+    if search.is_empty() || renderer.filter_query != search {
+        populate_list_current_layer(renderer, &search);
+    }
+}
+
 /// Rebuild `total_list` for `Coordinate::ExtendedSearch`.
 ///
 /// Recursively walks the in-memory FFON tree at `current_id`, collecting all
-/// elements with breadcrumb paths, then adds what the provider's own walk has
-/// found below that so far ([`crate::live_search`]).
+/// elements with breadcrumb paths, then puts what the provider's own walk has
+/// found so far under the folders it is in ([`crate::live_search`]).
 pub fn create_list_extended_search(renderer: &mut AppRenderer) {
+    rows_changed(renderer);
     renderer.total_list.clear();
     renderer.filtered_list_indices.clear();
     renderer.error_message.clear();
@@ -42,7 +209,7 @@ pub fn create_list_extended_search(renderer: &mut AppRenderer) {
     let mut items: Vec<crate::app_state::RenderListItem> = Vec::new();
     collect_items_recursive(arr, &base_id, "", false, &scope, &mut items);
     renderer.total_list = items;
-    crate::live_search::append_rows(renderer);
+    crate::live_search::add_rows(renderer);
     renderer.list_index = renderer
         .list_index
         .min(renderer.total_list.len().saturating_sub(1));
@@ -115,6 +282,7 @@ fn collect_items_recursive(
 /// image path in `data` for image elements (so scroll mode can render images).
 /// How deep an item sits is read from its id, see [`scroll_indent_levels`].
 pub fn create_list_scroll(renderer: &mut AppRenderer) {
+    rows_changed(renderer);
     renderer.total_list.clear();
     renderer.filtered_list_indices.clear();
     renderer.error_message.clear();
@@ -274,6 +442,9 @@ impl MarkupScope {
 
     fn label(&self, id: &IdArray, elem: &FfonElement, parent_has_radio: bool) -> String {
         let raw = element_text(elem);
+        if let Some(label) = simple_label(elem, parent_has_radio) {
+            return label;
+        }
         let targets = if self.covers(id) {
             sicompass_sdk::markup::target_counts(raw)
         } else {
@@ -303,15 +474,51 @@ impl MarkupScope {
                 if key == obj.key {
                     return build_obj_label(obj);
                 }
-                // The children only say whether a radio has a checked one.
-                let label = build_obj_label(&FfonObject {
-                    key: key.into_owned(),
-                    children: obj.children.clone(),
-                });
-                with_video_letter(label, &obj.key)
+                with_video_letter(obj_label(&key, &obj.children), &obj.key)
             }
         }
     }
+}
+
+/// Whether a row holds no tag but one `<input>`, with nothing escaped: what a row of a
+/// folder looks like. A plain text is one too. A list can hold very many of them, and
+/// reading each as markup is most of what building the list costs.
+pub(crate) fn is_simple_row(text: &str) -> bool {
+    if text.contains('\\') {
+        return false;
+    }
+    let Some(open) = text.find('<') else {
+        return true;
+    };
+    text[open..]
+        .strip_prefix("<input>")
+        .and_then(|rest| rest.split_once('<'))
+        .is_some_and(|(value, close)| {
+            !value.is_empty()
+                && close
+                    .strip_prefix("/input>")
+                    .is_some_and(|after| !after.contains('<'))
+        })
+}
+
+/// The label of a simple row ([`is_simple_row`]), the same as [`build_str_label`] and
+/// [`build_obj_label`] make of it.
+fn simple_label(elem: &FfonElement, parent_has_radio: bool) -> Option<String> {
+    let text = element_text(elem);
+    if !is_simple_row(text) {
+        return None;
+    }
+    let sign = if elem.is_obj() { '+' } else { '-' };
+    let Some((before, rest)) = text.split_once("<input>") else {
+        // A choice of a radio group has a letter of its own.
+        return (!parent_has_radio).then(|| format!("{sign} {text}"));
+    };
+    let (value, after) = rest.split_once("</input>")?;
+    // The slot a new row is typed in is only its letter.
+    if sign == '-' && after.is_empty() && before.is_empty() && value.trim() == "i" {
+        return None;
+    }
+    Some(format!("{sign}i {before}{value}{after}"))
 }
 
 /// The element at `id` in the tree: its text.
@@ -398,6 +605,7 @@ fn prepare_list_style(r: &mut AppRenderer) {
 /// Rebuild `total_list` from the FFON tree at `current_id`, and restore
 /// `list_index` to the item matching `current_id.last()`.
 pub fn create_list_current_layer(renderer: &mut AppRenderer) {
+    rows_changed(renderer);
     renderer.total_list.clear();
     renderer.filtered_list_indices.clear();
     renderer.error_message.clear();
@@ -549,6 +757,7 @@ pub fn create_list_current_layer(renderer: &mut AppRenderer) {
     }
 
     renderer.total_list = items;
+    renderer.list_is_level = !filter_json;
 
     // Re-apply any existing search filter
     let search = renderer.search_string.clone();
@@ -560,7 +769,8 @@ pub fn create_list_current_layer(renderer: &mut AppRenderer) {
 
 /// Filter `total_list` by `search_string` using fuzzy matching and store
 /// matching indices (sorted by score) in `filtered_list_indices`.
-/// Matched character positions are stored in `fuzzy_match_positions`.
+/// Matched character positions are stored in `fuzzy_match_positions`, those of the
+/// first rows: [`match_positions`] has them for every row.
 /// Passing an empty string clears the filter.
 ///
 /// Pattern syntax (fzf-compatible, via `nucleo`'s `Pattern::parse`):
@@ -585,7 +795,9 @@ pub fn create_list_current_layer(renderer: &mut AppRenderer) {
 /// else" is what they assert, and a term that only matched fuzzily keeps
 /// `nucleo`'s scattered alignment.
 pub fn populate_list_current_layer(renderer: &mut AppRenderer, search: &str) {
-    renderer.filtered_list_indices.clear();
+    renderer.filter_revision += 1;
+    let before = std::mem::take(&mut renderer.filter_query);
+    let mut kept = std::mem::take(&mut renderer.filtered_list_indices);
     renderer.fuzzy_match_positions.clear();
 
     if search.is_empty() {
@@ -597,21 +809,31 @@ pub fn populate_list_current_layer(renderer: &mut AppRenderer, search: &str) {
     // searched, and the highlights are moved back to where they sit in the
     // full label.
     let strip_prefix = renderer.launcher_mode;
-    let mut scored = fuzzy_rank(
-        renderer
-            .total_list
-            .iter()
-            .map(|it| it.label.as_str())
-            .enumerate(),
-        search,
-        strip_prefix,
-    );
+    // A row without the letters so far has no use for one more: only the rows that are
+    // left are looked at again.
+    let among = narrows(&before, search).then(|| {
+        kept.sort_unstable();
+        kept
+    });
+    let mut scored = fuzzy_scores(&renderer.total_list, among.as_deref(), search, strip_prefix);
 
     // Sort by score descending; preserve original order for equal scores
-    scored.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    scored.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
 
-    renderer.filtered_list_indices = scored.iter().map(|(i, _, _)| *i).collect();
-    renderer.fuzzy_match_positions = scored.into_iter().map(|(_, _, pos)| pos).collect();
+    renderer.filtered_list_indices = scored.into_iter().map(|(i, _)| i).collect();
+    renderer.fuzzy_match_positions = fuzzy_rank(
+        renderer
+            .filtered_list_indices
+            .iter()
+            .take(HIGHLIGHTED_AT_ONCE)
+            .map(|&i| (i, renderer.total_list[i].label.as_str())),
+        search,
+        strip_prefix,
+    )
+    .into_iter()
+    .map(|(_, _, positions)| positions)
+    .collect();
+    search.clone_into(&mut renderer.filter_query);
 
     // Clamp list_index into the filtered range
     let active_len = renderer.filtered_list_indices.len();
@@ -620,9 +842,95 @@ pub fn populate_list_current_layer(renderer: &mut AppRenderer, search: &str) {
     }
 }
 
+/// How many of the rows a search found have what to highlight worked out with it. The
+/// rows after them wait until they are drawn ([`match_positions`]).
+const HIGHLIGHTED_AT_ONCE: usize = 200;
+
+/// The characters to highlight in row `i` of the filtered list.
+pub(crate) fn match_positions(r: &AppRenderer, i: usize) -> Vec<u32> {
+    if let Some(positions) = r.fuzzy_match_positions.get(i) {
+        return positions.clone();
+    }
+    r.filtered_list_indices
+        .get(i)
+        .and_then(|&raw| r.total_list.get(raw))
+        .filter(|_| !r.filter_query.is_empty())
+        .and_then(|item| {
+            fuzzy_rank(
+                std::iter::once((0, item.label.as_str())),
+                &r.filter_query,
+                r.launcher_mode,
+            )
+            .pop()
+        })
+        .map(|(_, _, positions)| positions)
+        .unwrap_or_default()
+}
+
+/// Whether every row `search` matches is one `before` matched too: `search` is `before`
+/// with more letters after it, and neither has an operator (`!a` matches more with more
+/// letters) nor a letter that Unicode folds in some way of its own.
+fn narrows(before: &str, search: &str) -> bool {
+    !before.is_empty()
+        && search.starts_with(before)
+        && search.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// The rows of `rows` that `search` matches, with their scores, in the order of the
+/// list: all of them, or only those `among`. A long list is shared out over the cores.
+fn fuzzy_scores(
+    rows: &[RenderListItem],
+    among: Option<&[usize]>,
+    search: &str,
+    strip_prefix: bool,
+) -> Vec<(usize, u32)> {
+    /// The fewest rows worth a thread of their own.
+    const SHARE: usize = 2000;
+    let pattern = Pattern::parse(search, CaseMatching::Ignore, Normalization::Smart);
+    let count = among.map_or(rows.len(), <[usize]>::len);
+    let score = |range: std::ops::Range<usize>| -> Vec<(usize, u32)> {
+        let mut matcher = Matcher::new(Config::DEFAULT);
+        let mut chars: Vec<char> = Vec::new();
+        range
+            .map(|n| among.map_or(n, |among| among[n]))
+            .filter_map(|i| {
+                let label = rows.get(i)?.label.as_str();
+                let text = if strip_prefix {
+                    split_row_prefix(label).0
+                } else {
+                    label
+                };
+                let haystack = Utf32Str::new(text, &mut chars);
+                Some((i, pattern.score(haystack, &mut matcher)?))
+            })
+            .collect()
+    };
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(8)
+        .min(count / SHARE);
+    if threads < 2 {
+        return score(0..count);
+    }
+    let share = count.div_ceil(threads);
+    let score = &score;
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = (0..threads)
+            .map(|t| scope.spawn(move || score(t * share..((t + 1) * share).min(count))))
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|part| {
+                part.join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    })
+}
+
 /// The rows of `rows` (index, label) that `search` matches, each with its score
-/// and the positions to highlight, in the order given. The scoring behind
-/// [`populate_list_current_layer`], shared with [`filter_compose`], which ranks
+/// and the positions to highlight, in the order given. The highlights of
+/// [`populate_list_current_layer`], and the scoring of [`filter_compose`], which ranks
 /// two kinds of row against two different texts.
 fn fuzzy_rank<'a>(
     rows: impl Iterator<Item = (usize, &'a str)>,
@@ -733,6 +1041,7 @@ pub(crate) fn word_span_at(buf: &str, caret: usize) -> std::ops::Range<usize> {
 /// empty over a line that is not, which `search_found_nothing` reads as no
 /// matches. The highlighted row goes back to the top, since the rows changed.
 pub fn filter_compose(renderer: &mut AppRenderer) {
+    rows_changed(renderer);
     renderer.filtered_list_indices.clear();
     renderer.fuzzy_match_positions.clear();
     renderer.list_index = 0;
@@ -982,6 +1291,22 @@ pub(crate) fn shown_line_number(
     item: &RenderListItem,
     at: usize,
 ) -> Option<usize> {
+    let line = line_of_row(r, item)?;
+    Some(if is_relative(r) && at != r.list_index {
+        at.abs_diff(r.list_index)
+    } else {
+        line
+    })
+}
+
+/// Whether the rows show how far they are from the cursor. In a search the rows are not
+/// next to each other, so a distance would mean nothing.
+pub(crate) fn is_relative(r: &AppRenderer) -> bool {
+    r.line_numbers == crate::app_state::LineNumbers::Relative && r.filtered_list_indices.is_empty()
+}
+
+/// The line of the file `item` is, counted from 1, if the user asked for numbers.
+pub(crate) fn line_of_row(r: &AppRenderer, item: &RenderListItem) -> Option<usize> {
     use crate::app_state::LineNumbers;
     if r.line_numbers == LineNumbers::None
         || !(item.label.starts_with("-ci ") || item.label.starts_with("+ci "))
@@ -1003,15 +1328,7 @@ pub(crate) fn shown_line_number(
     let line = tags::extract_src(&inner)
         .map(|(line, _)| line)
         .or_else(|| tags::extract_src_insert(&inner))?;
-    // In a search the rows are not next to each other, so a distance would mean nothing.
-    let relative = r.line_numbers == LineNumbers::Relative
-        && r.filtered_list_indices.is_empty()
-        && at != r.list_index;
-    Some(if relative {
-        at.abs_diff(r.list_index)
-    } else {
-        line + 1
-    })
+    Some(line + 1)
 }
 
 /// The text of a row, whether or not it has rows under it.
@@ -1142,7 +1459,12 @@ pub(crate) fn build_str_label(s: &str, parent_has_radio: bool) -> String {
 }
 
 fn build_obj_label(obj: &FfonObject) -> String {
-    let raw_key = &obj.key;
+    obj_label(&obj.key, &obj.children)
+}
+
+/// [`build_obj_label`] for a key read as markup. The children only say which choice of a
+/// radio group is made.
+fn obj_label(raw_key: &str, children: &[FfonElement]) -> String {
     // Strip <one-opt> / <many-opt> first
     let stripped_opt;
     let key: &str = if tags::has_one_opt(raw_key) {
@@ -1192,7 +1514,7 @@ fn build_obj_label(obj: &FfonObject) -> String {
         return format!("-l {}", tags::strip_display(key));
     } else if tags::has_radio(key) {
         let group = tags::extract_radio(key).unwrap_or_else(|| tags::strip_display(key));
-        let state = checked_choice(&obj.children).unwrap_or_default();
+        let state = checked_choice(children).unwrap_or_default();
         return format!("+R {group} [{state}]");
     } else if tags::has_password(key) {
         return format!("+i {}", masked_password_display(key));
@@ -2068,6 +2390,79 @@ mod tests {
         r
     }
 
+    /// The short way to a label for a row of a folder says what the long way does, and
+    /// leaves every row it is not sure of to the long way.
+    #[test]
+    fn a_simple_row_has_the_label_it_would_have_anyway() {
+        let long_way = |scope: &MarkupScope, id: &IdArray, elem: &FfonElement, radio| {
+            let raw = element_text(elem);
+            let targets = if scope.covers(id) {
+                sicompass_sdk::markup::target_counts(raw)
+            } else {
+                tags::target_counts(raw)
+            };
+            with_several_targets_arrow(scope.label_by_kind(id, elem, radio), targets.total())
+        };
+        let mut id = IdArray::new();
+        id.push(0);
+        id.push(3);
+        let mut simple = 0;
+        for text in [
+            "plain",
+            "",
+            " spaced  out ",
+            "a > b & c &lt; d",
+            "<input>notes.txt</input>",
+            "<input> notes  2.txt </input>",
+            "drwxr-xr-x nico <input>Documents</input>",
+            "<input>photo.jpg</input> 3 MB",
+            "<input>i</input>",
+            "name: <input>i</input>",
+            "i <input></input>",
+            "ci <input></input>",
+            "<input></input>",
+            "<input>open",
+            "<input>a</input><input>b</input>",
+            r"<input>a\<b\>.txt</input>",
+            r"<input>a\</input>",
+            r"back\slash",
+            "1 < 2",
+            "<input>1 < 2</input>",
+            "<input><src=4>line</input>",
+            "<input><b>bold</b></input>",
+            "<b>bold</b>",
+            "<checkbox>on",
+            "<checkbox checked>on",
+            "<checked>one</checked>",
+            "<radio>group</radio>",
+            "<link>a.json</link>go",
+            "<button>run</button>Run",
+            "<password>secret</password>",
+            "<image>a.png</image>",
+            "<id>4</id><input>row</input>",
+            "<dir><input>src</input>",
+        ] {
+            for markup in [false, true] {
+                let scope = MarkupScope {
+                    providers: vec![markup],
+                    documents: Vec::new(),
+                };
+                for elem in [FfonElement::new_str(text), FfonElement::new_obj(text)] {
+                    for radio in [false, true] {
+                        let want = long_way(&scope, &id, &elem, radio);
+                        assert_eq!(scope.label(&id, &elem, radio), want, "{text:?} {markup}");
+                        simple += usize::from(simple_label(&elem, radio).is_some());
+                    }
+                }
+            }
+            assert!(
+                !is_simple_row(text) || !sicompass_sdk::markup::has_markup(text),
+                "{text:?}"
+            );
+        }
+        assert!(simple > 20, "the rows of a folder take the short way");
+    }
+
     #[test]
     fn format_meta_hints_prefixes_and_aligns() {
         let hints = vec![
@@ -2704,6 +3099,45 @@ mod tests {
             first_label.contains("doc") && !first_label.contains("xdocx"),
             "expected exact match first, got {first_label}"
         );
+    }
+
+    /// A long list is shared out over threads, one more letter only looks at the rows
+    /// that are left, and only the first rows have their highlights at once. All of it
+    /// has to come out as scoring every row in one go does.
+    #[test]
+    fn a_long_list_filters_as_a_short_one_does() {
+        let labels: Vec<String> = (0..9000)
+            .map(|i| match i % 5 {
+                0 => format!("+i Folder number {i:05}"),
+                1 => format!("-i números {i}"),
+                2 => format!("- run {i} an error, no erro"),
+                3 => format!("-i {i}.TXT"),
+                _ => format!("-b {i} n1u1m"),
+            })
+            .collect();
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        for launcher in [false, true] {
+            let mut r = make_renderer_with_items(&labels);
+            r.launcher_mode = launcher;
+            for search in [
+                "n", "nu", "num", "num1", "nu", "!n", "!nu", "^+i", "er err", "ú", "zzz", "",
+            ] {
+                populate_list_current_layer(&mut r, search);
+                let mut all = if search.is_empty() {
+                    Vec::new()
+                } else {
+                    let rows = r.total_list.iter().map(|row| row.label.as_str());
+                    fuzzy_rank(rows.enumerate(), search, launcher)
+                };
+                all.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+                let rows: Vec<usize> = all.iter().map(|(i, _, _)| *i).collect();
+                assert_eq!(r.filtered_list_indices, rows, "{search:?}");
+                for (at, (_, _, positions)) in all.iter().enumerate().step_by(37) {
+                    assert_eq!(match_positions(&r, at), *positions, "{search:?} {at}");
+                }
+            }
+            assert!(match_positions(&r, 0).is_empty(), "no filter, no highlight");
+        }
     }
 
     #[test]
