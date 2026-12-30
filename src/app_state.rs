@@ -217,6 +217,9 @@ pub struct ColorPalette {
     pub selected: u32,
     pub ext_search: u32,
     pub scroll_search: u32,
+    /// The one blue of what can be used: a link's text, a button's pill, the border
+    /// round the field being edited, and the target element mode is on.
+    pub link: u32,
     pub error: u32,
 }
 
@@ -226,8 +229,10 @@ pub const PALETTE_DARK: ColorPalette = ColorPalette {
     header_sep: 0x7C7C7CFF,
     selected: 0x75936EFF,
     ext_search: 0xACACACFF,
-    // The button background in `style::DEFAULT_CSS`: in-element mode compares them.
     scroll_search: 0x264F78FF,
+    // Links and buttons have it from `style::DEFAULT_CSS`, here and in the light
+    // palette, and element mode compares a button's with it.
+    link: 0x6CB8FFFF,
     error: 0xFF0000FF,
 };
 
@@ -238,6 +243,7 @@ pub const PALETTE_LIGHT: ColorPalette = ColorPalette {
     selected: 0xC0ECB8FF,
     ext_search: 0x333333FF,
     scroll_search: 0xA8C7FAFF,
+    link: 0x005CAFFF,
     error: 0xFF0000FF,
 };
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The field you type in has a border round it, like the cursor's row in general mode, in the blue of a link. It was a filled block in the selection colour.
+- Inputs, links and buttons are one blue: the text of a link, the background of a button, the border round the field you type in, and the link, button or picture element mode is on. It is the lighter blue links had in 0.2.13. The text on a button is black in the dark scheme and white in the light one.
 - The mark at the start of a row is said, and shown in braille, by its letters. The arrow right is `ra` in front of them (`ra l` where it was `arrow right l`), and the dash is left out (`i` where it was `dash i`, and only the text where it was `dash`). An empty row says "blank".
 - The arrow before the name of the parent is said, and shown in braille, as `la` where it was `arrow left`.
 - Keys that said nothing in insert mode now speak. Up and Down say the line the caret lands on. Shift+Up, Shift+Down, Shift+Home and Shift+End say what they passed over. Delete says the character it took, and Backspace and Delete on a selection say what went. A password field says a `*` for each character.

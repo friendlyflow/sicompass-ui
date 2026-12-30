@@ -2438,8 +2438,8 @@ fn update_view(app: &mut AppState) {
         .take(rows.len())
         .enumerate()
     {
-        // In insert mode the highlight is deferred: only the input buffer portion
-        // is highlighted (drawn in the text pass below), not the full row.
+        // In insert mode the border is deferred: it goes round the field being edited
+        // (drawn in the text pass below), not round the full row.
         if *is_selected && renders_insert_buffer {
             continue;
         }
@@ -2498,7 +2498,7 @@ fn update_view(app: &mut AppState) {
                         img_y,
                         layout.img_w,
                         layout.img_h,
-                        p.scroll_search,
+                        p.link,
                         0.0,
                     );
                 }
@@ -3038,7 +3038,7 @@ fn update_view(app: &mut AppState) {
                 captured_elem_base_x = text_prefix_x;
                 captured_elem_y = item_y;
 
-                // Render input buffer — wrapped, with highlight only on the
+                // Render input buffer — wrapped, with the border round only the
                 // buffer. Same segmentation the height reservation above and
                 // the caret below use, so all three stay in step.
                 let buf = insert_buf.as_str();
@@ -3064,26 +3064,55 @@ fn update_view(app: &mut AppState) {
                         text_prefix_x
                     }
                 };
-                // One background block behind the whole field, like a selected
-                // row, rather than a ragged rectangle per wrapped line.
+                // One border round the whole field, like the cursor's row has in
+                // general mode, but in the blue of a link.
                 let right = segs
                     .iter()
                     .enumerate()
                     .map(|(n, &(s, e, _))| seg_x(n) + fr.measure_text_width(seg_text(s, e), scale))
                     .fold(after_prefix_x, f32::max);
-                let left = if segs.len() > 1 {
-                    text_prefix_x
-                } else {
-                    after_prefix_x
-                };
+                let last = segs.len().saturating_sub(1);
+                let last_end = segs.last().map_or(after_prefix_x, |&(s, e, _)| {
+                    seg_x(last) + fr.measure_text_width(seg_text(s, e), scale)
+                });
+                let blank = |text: &str| fr.measure_text_width(text, scale);
+                let row_style = rows[i].style;
+                let (left, right) = insert_field_sides(
+                    &InsertFieldText {
+                        prefix_x: text_prefix_x,
+                        text_x: after_prefix_x,
+                        text_right: right,
+                        last_line_right: last_end,
+                        suffix_right: last_end + blank(&insert_suffix),
+                        gap_before: blank(
+                            &insert_prefix[insert_prefix.trim_end_matches(' ').len()..],
+                        ),
+                        gap_after: blank(
+                            &insert_suffix[..insert_suffix.len()
+                                - insert_suffix.trim_start_matches(' ').len()],
+                        ),
+                        wrapped: segs.len() > 1,
+                    },
+                    row_style.ring + crate::text::TEXT_PADDING,
+                );
                 if let Some(rr) = app.rect_renderer.as_mut() {
-                    rr.prepare_rectangle(
-                        left - crate::text::TEXT_PADDING,
-                        item_y - ascender * scale - crate::text::TEXT_PADDING,
-                        right - left + 2.0 * crate::text::TEXT_PADDING,
-                        segs.len().max(1) as f32 * lh,
-                        p.selected,
-                        5.0,
+                    let top =
+                        item_y - ascender * scale - crate::text::TEXT_PADDING - row_style.room;
+                    let height = segs.len().max(1) as f32 * lh + 2.0 * row_style.room;
+                    // The text in it is the palette's, so what is behind it must let
+                    // that be read, whatever a stylesheet gave the list.
+                    let inside =
+                        crate::style::readable_color(Some(list_background), p.text, p.background);
+                    let ring = Ring {
+                        width: row_style.ring,
+                        color: crate::style::visible_focus(Some(p.link), inside, p.selected),
+                    };
+                    focus_outline(
+                        rr,
+                        (left, top, right - left, height),
+                        row_style.radius,
+                        ring,
+                        inside,
                     );
                 }
                 let mut last_seg_x = after_prefix_x;
@@ -3254,7 +3283,7 @@ fn update_view(app: &mut AppState) {
                                     hy,
                                     hw,
                                     row_line_h - 2.0 * INSIDE_THE_FOCUS_BORDER,
-                                    p.scroll_search,
+                                    p.link,
                                     3.0,
                                 );
                             }
@@ -3268,30 +3297,38 @@ fn update_view(app: &mut AppState) {
                             let lit = in_element_target
                                 && content_positions.binary_search(&(from as u32)).is_ok();
                             let run = run.filter(|_| !lit);
+                            // In element mode the cursor is on one target, and the rest
+                            // of the buttons are quiet so that one is what you see.
+                            let pill = run.and_then(|run| run.background).map(|back| {
+                                if in_element_target && back == p.link {
+                                    p.header_sep
+                                } else {
+                                    back
+                                }
+                            });
+                            // On a pill the text is dark or light, whichever can be read.
+                            let on = |back: u32| {
+                                crate::style::readable_color(Some(p.text), back, p.background)
+                            };
                             let color = if lit {
-                                crate::style::readable_color(None, p.scroll_search, p.text)
+                                on(p.link)
                             } else {
                                 run.map_or(text_color, |run| {
-                                    crate::style::readable_color(
-                                        run.color.or(wanted),
-                                        run.background.unwrap_or(background),
-                                        p.text,
-                                    )
+                                    let wanted = run.color.or(wanted);
+                                    match pill {
+                                        Some(back) => {
+                                            crate::style::readable_color(wanted, back, on(back))
+                                        }
+                                        None => {
+                                            crate::style::readable_color(wanted, background, p.text)
+                                        }
+                                    }
                                 })
                             };
                             fr.set_bold(lit || run.map_or(bold, |run| run.bold));
                             fr.set_italic(!lit && run.map_or(italic, |run| run.italic));
                             let width = fr.measure_text_width(&piece, row_scale);
-                            if let (Some(back), Some(rr)) =
-                                (run.and_then(|r| r.background), app.rect_renderer.as_mut())
-                            {
-                                // In element mode the cursor is on one target, and the rest
-                                // of the buttons are quiet so that one is what you see.
-                                let back = if in_element_target && back == p.scroll_search {
-                                    p.header_sep
-                                } else {
-                                    back
-                                };
+                            if let (Some(back), Some(rr)) = (pill, app.rect_renderer.as_mut()) {
                                 // A little wider than the word, so it reads as a button.
                                 let pad = em_width * 0.4;
                                 rr.prepare_rectangle(
@@ -3506,8 +3543,8 @@ fn update_view(app: &mut AppState) {
     }
 
     // ---- Input-search match highlights ---------------------------------------
-    // Drawn after the item text pass so these rects sit on top of the row's
-    // `p.selected` background (later rects win in the rect renderer). Geometry
+    // Drawn after the item text pass so these rects sit on top of the field's
+    // border and what is inside it (later rects win in the rect renderer). Geometry
     // matches the caret/selection blocks below: the buffer's first line trails
     // the non-editable prefix at `captured_elem_x`, continuation lines start at
     // `captured_elem_base_x`.
@@ -5071,6 +5108,46 @@ struct Ring {
     color: u32,
 }
 
+/// Where the text of the field being edited is, for [`insert_field_sides`]. In pixels.
+struct InsertFieldText {
+    /// Where the text before the field starts, and the field's lines after its first.
+    prefix_x: f32,
+    /// Where the field's first line starts.
+    text_x: f32,
+    /// The end of the field's longest line.
+    text_right: f32,
+    /// The end of its last line, which the text after the field follows.
+    last_line_right: f32,
+    /// The end of the text after the field, or of the last line when there is none.
+    suffix_right: f32,
+    /// The blank room at the end of the text before the field, and at the start of the
+    /// text after it.
+    gap_before: f32,
+    gap_after: f32,
+    wrapped: bool,
+}
+
+/// The left and right edge of the border round the field being edited, `pad` away from
+/// what is in it. The text before or after the field is left out where there is room for
+/// the border between them. Where there is none it is inside, so the border never runs
+/// through a letter.
+fn insert_field_sides(t: &InsertFieldText, pad: f32) -> (f32, f32) {
+    let has_prefix = t.text_x > t.prefix_x;
+    let left = if t.wrapped || (has_prefix && t.gap_before < pad) {
+        t.prefix_x
+    } else {
+        t.text_x
+    };
+    let has_suffix = t.suffix_right > t.last_line_right;
+    let clear = !has_suffix || (t.last_line_right + t.gap_after >= t.text_right + pad);
+    let right = if clear {
+        t.text_right
+    } else {
+        t.text_right.max(t.suffix_right)
+    };
+    (left - pad, right + pad)
+}
+
 /// The cursor's row: its ring inside the row's edge, round a plain `inside`, with the
 /// corners rounded the way every background is.
 fn focus_outline(
@@ -6401,6 +6478,76 @@ mod tests {
                 pos >= start && (pos <= end || n + 1 < segs.len()),
                 "cursor {pos} fell outside segment {n} ({start}..{end})",
             );
+        }
+    }
+
+    // ---- the border round the field being edited ---
+
+    /// A one-line field from 100 to 200 with nothing round it.
+    fn bare_field() -> InsertFieldText {
+        InsertFieldText {
+            prefix_x: 100.0,
+            text_x: 100.0,
+            text_right: 200.0,
+            last_line_right: 200.0,
+            suffix_right: 200.0,
+            gap_before: 0.0,
+            gap_after: 0.0,
+            wrapped: false,
+        }
+    }
+
+    #[test]
+    fn the_insert_border_goes_round_the_field_only() {
+        assert_eq!(insert_field_sides(&bare_field(), 7.0), (93.0, 207.0));
+        // "name: " before it and " km" after it, each with a space the border fits in.
+        let t = InsertFieldText {
+            prefix_x: 40.0,
+            suffix_right: 230.0,
+            gap_before: 10.0,
+            gap_after: 10.0,
+            ..bare_field()
+        };
+        assert_eq!(insert_field_sides(&t, 7.0), (93.0, 207.0));
+    }
+
+    #[test]
+    fn the_insert_border_never_runs_through_a_letter() {
+        // "name:" and "km" touch the field, so they are inside the border.
+        let t = InsertFieldText {
+            prefix_x: 50.0,
+            suffix_right: 220.0,
+            ..bare_field()
+        };
+        assert_eq!(insert_field_sides(&t, 7.0), (43.0, 227.0));
+        // A field of several lines starts where the text before it does, and what
+        // follows its short last line is inside.
+        let t = InsertFieldText {
+            prefix_x: 40.0,
+            last_line_right: 120.0,
+            suffix_right: 150.0,
+            gap_before: 10.0,
+            gap_after: 10.0,
+            wrapped: true,
+            ..bare_field()
+        };
+        assert_eq!(insert_field_sides(&t, 7.0), (33.0, 207.0));
+    }
+
+    /// Links, buttons and the border round the field being edited are one blue, which
+    /// shows on its scheme.
+    #[test]
+    fn inputs_links_and_buttons_are_one_blue() {
+        use crate::app_state::{PALETTE_DARK, PALETTE_LIGHT};
+        for (name, p) in [("dark", PALETTE_DARK), ("light", PALETTE_LIGHT)] {
+            let blue = p.link >> 8;
+            let rule = format!(
+                "(prefers-color-scheme: {name}) {{ a {{ color: #{blue:06X} }} \
+                 button {{ color: #{:06X}; background: #{blue:06X} }}",
+                p.background >> 8
+            );
+            assert!(crate::style::DEFAULT_CSS.contains(&rule), "{rule}");
+            assert!(crate::style::contrast(p.link, p.background) >= 4.5);
         }
     }
 

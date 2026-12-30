@@ -42,10 +42,9 @@ use std::sync::{Arc, Mutex};
 /// The corners of every background, until a stylesheet says otherwise.
 pub const DEFAULT_RADIUS: f32 = 5.0;
 
-// Colours are written the way the palette writes them, not as they look on screen: the
-// swapchain is sRGB, so they come out lighter. `link` and `button` below are the same.
-// A button is the palette's highlight blue (`scroll_search`). In element mode the view
-// quietens the ones the cursor is not on, so the one it is on stands out.
+// A link's text and a button's pill are one blue, the palette's `link`, which is also
+// the border round the field being edited. In element mode the view quietens the buttons
+// the cursor is not on, so the one it is on stands out.
 pub const DEFAULT_CSS: &str = "ul { max-width: 120ch }
     h1 { font-size: 2em; font-weight: bold }
     h2 { font-size: 1.5em; font-weight: bold }
@@ -58,8 +57,8 @@ pub const DEFAULT_CSS: &str = "ul { max-width: 120ch }
     li:focus { outline: 3px solid; outline-offset: 3px }
     img:focus, video:focus { outline: 3px solid }
     a:focus, button:focus { outline: 3px solid; outline-offset: 2px }
-    @media (prefers-color-scheme: dark) { a { color: #267AFF } button { color: #FFFFFF; background: #264F78 } }
-    @media (prefers-color-scheme: light) { a { color: #001B6D } button { color: #000000; background: #A8C7FA } }";
+    @media (prefers-color-scheme: dark) { a { color: #6CB8FF } button { color: #000000; background: #6CB8FF } }
+    @media (prefers-color-scheme: light) { a { color: #005CAF } button { color: #FFFFFF; background: #005CAF } }";
 
 // ---------------------------------------------------------------------------
 // Values
@@ -1967,6 +1966,7 @@ mod tests {
     fn links_and_buttons_stand_out_in_every_row() {
         let env = StyleEnv::default();
         let sheets = Sheets::default();
+        let blue = crate::app_state::PALETTE_DARK.link;
         let runs = |row: &str, markup: bool| {
             sheets
                 .row_style_for(Some(row), markup, false, &env)
@@ -1978,7 +1978,7 @@ mod tests {
         let found = runs(row, false);
         assert_eq!(found.len(), 2, "{found:?}");
         assert!(
-            found.iter().all(|r| r.bold && r.color == Some(0x267AFFFF)),
+            found.iter().all(|r| r.bold && r.color == Some(blue)),
             "{found:?}"
         );
         assert_eq!(
@@ -1990,13 +1990,13 @@ mod tests {
         let found = runs("<button>f</button>Run it", false);
         assert_eq!(found.len(), 1);
         assert!(
-            found[0].bold && found[0].color == Some(0xFFFFFFFF),
+            found[0].bold && found[0].color == Some(0x000000FF),
             "{found:?}"
         );
         assert_eq!(
             found[0].background,
-            Some(0x264F78FF),
-            "a button has a pill behind it"
+            Some(blue),
+            "a button has a pill behind it, in the blue of a link"
         );
         assert!(runs("First <link>a</link>", false)[0].background.is_none());
 
