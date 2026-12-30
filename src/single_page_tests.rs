@@ -201,7 +201,7 @@ fn ctrl_w_leaves_the_provider_name_out() {
     let said = r.pending_announcement.clone().unwrap_or_default();
     assert!(said.contains("Password"), "{said}");
     assert!(!said.contains("Sign in"), "{said}");
-    assert!(!said.contains("arrow left"), "{said}");
+    assert!(!said.contains(", la, "), "{said}");
 }
 
 // ---- a refresh while the manual is open -------------------------------------

@@ -910,14 +910,15 @@ pub(crate) fn left_leaves_this_list(r: &AppRenderer) -> bool {
 
 /// What the back arrow says when a list is entered, in either direction: the
 /// parent line is not in the accessibility tree, so without this a screen reader
-/// user would never hear what the list belongs to.
+/// user would never hear what the list belongs to. The left arrow is `la`, as the arrow
+/// right of a row is `ra` (`accesskit_sdl::list_prefix_to_word`).
 fn speak_back_arrow(r: &mut AppRenderer) {
     if !left_leaves_this_list(r) {
         return;
     }
     let parent = list::parent_line_text(r);
     if !parent.is_empty() {
-        r.announce_provider_line(format!("arrow left, {parent}"));
+        r.announce_provider_line(format!("la, {parent}"));
     }
 }
 
@@ -1729,7 +1730,7 @@ pub fn handle_tab(r: &mut AppRenderer) {
 
 /// A message of this crate's bundles in the language in use, or `fallback` when
 /// none is registered.
-fn localized(key: &str, fallback: &str) -> String {
+pub(crate) fn localized(key: &str, fallback: &str) -> String {
     crate::shortcuts::register_translations();
     let text = sicompass_sdk::localize::t(key);
     if text == key {
@@ -10037,7 +10038,7 @@ mod tests {
         r.list_index = 3;
         r.sync_current_id_from_list();
         handle_right(&mut r);
-        assert_eq!(announced_text(&r).as_deref(), Some("arrow left, section"));
+        assert_eq!(announced_text(&r).as_deref(), Some("la, section"));
     }
 
     #[test]
@@ -10051,7 +10052,7 @@ mod tests {
         r.sync_current_id_from_list();
         handle_right(&mut r);
         handle_left(&mut r);
-        assert_eq!(announced_text(&r), Some(format!("arrow left, {root_name}")));
+        assert_eq!(announced_text(&r), Some(format!("la, {root_name}")));
     }
 
     /// At the top level there is nothing to go back to, so no arrow and no word.
@@ -11814,12 +11815,9 @@ mod tests {
         assert_eq!(r.coordinate, Coordinate::SimpleSearch);
         assert_eq!(r.previous_coordinate, Coordinate::General);
         assert!(r.search_string.is_empty());
-        // handle_tab passes the current item label as context ("dash item 0"
+        // handle_tab passes the current item label as context ("item 0"
         // because make_renderer starts at list index 0 with label "- item 0").
-        assert_eq!(
-            announced_text(&r).as_deref(),
-            Some("search mode - dash item 0")
-        );
+        assert_eq!(announced_text(&r).as_deref(), Some("search mode - item 0"));
     }
 
     #[test]
@@ -13479,10 +13477,7 @@ mod tests {
         assert_eq!(r.coordinate, Coordinate::SimpleSearch);
         assert_eq!(r.previous_coordinate, Coordinate::General);
         // handle_tab passes the current item label as context.
-        assert_eq!(
-            announced_text(&r).as_deref(),
-            Some("search mode - dash item 0")
-        );
+        assert_eq!(announced_text(&r).as_deref(), Some("search mode - item 0"));
     }
 
     // -----------------------------------------------------------------------

@@ -2351,7 +2351,7 @@ impl AppRenderer {
         if crate::handlers::left_leaves_this_list(self) {
             let parent = crate::list::parent_line_text(self);
             if !parent.is_empty() {
-                text.push_str(&format!(", arrow left, {parent}"));
+                text.push_str(&format!(", la, {parent}"));
             }
         }
         self.announcement_parity = !self.announcement_parity;

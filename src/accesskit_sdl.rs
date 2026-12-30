@@ -423,43 +423,54 @@ impl AccessKitAdapter {
 // Label-to-speech helpers (mirrors listPrefixToWord / labelToSpeech in render.c)
 // ---------------------------------------------------------------------------
 
-fn list_prefix_to_word(prefix: &str) -> Option<std::borrow::Cow<'static, str>> {
-    // A checkbox or a radio choice says what it holds too: "dash cl".
-    if crate::list::is_toggle_prefix(prefix) {
-        let sign = if prefix.starts_with('+') {
-            "arrow right"
-        } else {
-            "dash"
-        };
-        return Some(format!("{sign} {}", &prefix[1..]).into());
+/// What is said for a list prefix: its letters. The arrow right of a `+` is `ra`
+/// in front of them ("ra l"), and the dash of a `-` is not said ("l"), so it is empty
+/// for a bare `-`. A sign leads every row, and whole words for it were tiring to hear
+/// and took up a braille display. `None` for what is not a prefix.
+///
+/// Not `r`, which is a radio choice, nor `ar`, which an English voice says like `r`.
+/// The space is there because a voice reads "rap" and "rab" as words.
+fn list_prefix_to_word(prefix: &str) -> Option<std::borrow::Cow<'_, str>> {
+    if let Some(word) = positioner_to_word(prefix) {
+        return Some(word.into());
     }
-    fixed_prefix_word(prefix).map(Into::into)
+    let known = crate::list::is_toggle_prefix(prefix)
+        || matches!(
+            prefix,
+            "-" | "-p"
+                | "-v"
+                | "-l"
+                | "-lv"
+                | "-pv"
+                | "-b"
+                | "-i"
+                | "+"
+                | "+p"
+                | "+v"
+                | "+l"
+                | "+lv"
+                | "+pv"
+                | "+b"
+                | "+i"
+                | "+R"
+        );
+    if !known {
+        return None;
+    }
+    Some(match prefix.strip_prefix('+') {
+        Some("") => "ra".into(),
+        Some(letters) => format!("ra {letters}").into(),
+        None => prefix[1..].into(),
+    })
 }
 
-fn fixed_prefix_word(prefix: &str) -> Option<&'static str> {
-    match prefix {
-        "-" => Some("dash"),
-        "-p" => Some("dash p"),
-        "-v" => Some("dash v"),
-        "-l" => Some("dash l"),
-        "-lv" => Some("dash lv"),
-        "+v" => Some("arrow right v"),
-        "+lv" => Some("arrow right lv"),
-        "-pv" => Some("dash pv"),
-        "-b" => Some("dash b"),
-        "-i" => Some("dash i"),
-        "+" => Some("arrow right"),
-        "+l" => Some("arrow right l"),
-        "+p" => Some("arrow right p"),
-        "+pv" => Some("arrow right pv"),
-        "+b" => Some("arrow right b"),
-        "+R" => Some("arrow right R"),
-        "+i" => Some("arrow right i"),
-        // Timeline-view positioners, which follow the `-` list prefix
-        // (e.g. "- > x" → "dash current x"). HEAD is the next ctrl-Z target;
-        // redo-branch entries have already been undone. Without these mappings
-        // the marker is silently stripped, leaving screenreader users with no
-        // way to distinguish current / undone / older entries in the history.
+/// Timeline-view positioners, which follow the `-` list prefix (e.g. "- > x" →
+/// "current x"). HEAD is the next ctrl-Z target; redo-branch entries have already
+/// been undone. Without these mappings the marker is silently stripped, leaving
+/// screenreader users with no way to distinguish current / undone / older entries in
+/// the history.
+fn positioner_to_word(marker: &str) -> Option<&'static str> {
+    match marker {
         ">" => Some("current"),
         "\u{00B7}" => Some("undone"), // ·
         _ => None,
@@ -470,19 +481,25 @@ pub(crate) fn label_to_speech(label: &str) -> String {
     let Some((prefix, content)) = label.split_once(' ') else {
         return label.to_string();
     };
-    match list_prefix_to_word(prefix) {
-        Some(word) => {
-            // A list prefix may be followed by a timeline positioner marker
-            // ("- > x" / "- · x"); announce that second marker too.
-            if let Some((marker, rest)) = content.split_once(' ')
-                && let Some(marker_word) = list_prefix_to_word(marker)
-            {
-                return format!("{word} {marker_word} {rest}");
-            }
-            format!("{word} {content}")
+    let Some(word) = list_prefix_to_word(prefix) else {
+        return content.to_string();
+    };
+    // A list prefix may be followed by a timeline positioner marker ("- > x" /
+    // "- · x"); announce that too. Only that: a row's own text may start with "-v".
+    let content = match content.split_once(' ') {
+        Some((marker, rest)) if positioner_to_word(marker).is_some() => {
+            format!("{} {rest}", positioner_to_word(marker).unwrap_or_default())
         }
-        None => content.to_string(),
+        _ => content.to_owned(),
+    };
+    if !word.is_empty() {
+        return format!("{word} {content}");
     }
+    // A bare dash is not said, so an empty row would be silence.
+    if content.trim().is_empty() {
+        return crate::handlers::localized("speech-blank-line", "blank");
+    }
+    content
 }
 
 // ---------------------------------------------------------------------------
@@ -491,7 +508,7 @@ pub(crate) fn label_to_speech(label: &str) -> String {
 // ---------------------------------------------------------------------------
 
 /// The spoken *content* of a list label with the FFON list prefix stripped.
-/// Language detection runs on this so the English prefix words ("dash i",
+/// Language detection runs on this so the English prefix words ("i",
 /// "current", …) don't bias the result.
 fn speech_content(label: &str) -> &str {
     // Peel every leading known prefix, including a timeline positioner that
@@ -565,7 +582,7 @@ fn detect_language(content: &str) -> Option<String> {
 ///
 /// Only while editing, not while the cursor merely rests on a `<password>`
 /// row: Orca says the role's name ("password text") after the row, which the
-/// row's own "dash i Password:" already makes redundant. Nothing can be typed
+/// row's own "i Password:" already makes redundant. Nothing can be typed
 /// into the field outside Insert mode (it is entered with `i`/`a`, through
 /// `populate_input_buffer`, which sets `input_is_password`), and the role
 /// change reaches Orca as `object:property-change:accessible-role` a frame
@@ -1395,7 +1412,7 @@ mod tests {
         r.speak_typed_then_element("p");
         let first = ids.for_row(&r);
         assert_ne!(first, before);
-        assert_eq!(current_element(&r).0, "p, dash p photo.jpg");
+        assert_eq!(current_element(&r).0, "p, p photo.jpg");
         assert!(r.pending_announcement.is_none(), "one message, not two");
 
         r.speak_typed_then_element("p");
@@ -1669,28 +1686,43 @@ mod tests {
 
     #[test]
     fn label_to_speech_minus_v() {
-        assert_eq!(label_to_speech("-v trip.mp4"), "dash v trip.mp4");
-        assert_eq!(label_to_speech("-l first page"), "dash l first page");
-        assert_eq!(label_to_speech("-pv a.jpg b.mp4"), "dash pv a.jpg b.mp4");
+        assert_eq!(label_to_speech("-v trip.mp4"), "v trip.mp4");
+        assert_eq!(label_to_speech("-l first page"), "l first page");
+        assert_eq!(label_to_speech("-pv a.jpg b.mp4"), "pv a.jpg b.mp4");
     }
 
     #[test]
     fn label_to_speech_minus_i() {
-        assert_eq!(label_to_speech("-i newfile.txt"), "dash i newfile.txt");
+        assert_eq!(label_to_speech("-i newfile.txt"), "i newfile.txt");
     }
 
     #[test]
     fn label_to_speech_bare_minus() {
-        assert_eq!(label_to_speech("- something"), "dash something");
+        assert_eq!(label_to_speech("- something"), "something");
+        // The row's own text is not a second prefix.
+        assert_eq!(label_to_speech("- -v verbose"), "-v verbose");
+    }
+
+    /// The dash is not said, so a row with nothing in it says it is blank.
+    #[test]
+    fn label_to_speech_empty_row_is_blank() {
+        assert_eq!(
+            label_to_speech("- "),
+            crate::handlers::localized("speech-blank-line", "blank")
+        );
     }
 
     #[test]
     fn label_to_speech_plus_l() {
-        assert_eq!(label_to_speech("+l foo"), "arrow right l foo");
-        assert_eq!(label_to_speech("-c foo"), "dash c foo");
-        assert_eq!(label_to_speech("-cl foo"), "dash cl foo");
-        assert_eq!(label_to_speech("+cc foo"), "arrow right cc foo");
-        assert_eq!(label_to_speech("-rcb foo"), "dash rcb foo");
+        assert_eq!(label_to_speech("+l foo"), "ra l foo");
+        assert_eq!(label_to_speech("+ foo"), "ra foo");
+        assert_eq!(label_to_speech("+R foo"), "ra R foo");
+        assert_eq!(label_to_speech("-c foo"), "c foo");
+        assert_eq!(label_to_speech("-cl foo"), "cl foo");
+        assert_eq!(label_to_speech("+cc foo"), "ra cc foo");
+        assert_eq!(label_to_speech("-rcb foo"), "rcb foo");
+        // A choice and a row with more inside are told apart.
+        assert_eq!(label_to_speech("-r foo"), "r foo");
     }
 
     #[test]
@@ -1719,7 +1751,7 @@ mod tests {
     fn label_to_speech_timeline_head_minus_arrow_says_minus_current() {
         assert_eq!(
             label_to_speech("- > nav ArrowRight /home/nico"),
-            "dash current nav ArrowRight /home/nico",
+            "current nav ArrowRight /home/nico",
         );
     }
 
@@ -1727,7 +1759,7 @@ mod tests {
     fn label_to_speech_timeline_redo_minus_dot_says_minus_undone() {
         assert_eq!(
             label_to_speech("- \u{00B7} nav ArrowRight /home/nico"),
-            "dash undone nav ArrowRight /home/nico",
+            "undone nav ArrowRight /home/nico",
         );
     }
 
@@ -1736,12 +1768,12 @@ mod tests {
         // First item (index 0)
         let r = make_renderer_with_list(&["-i newfile.txt", "+l dir"]);
         let tree = build_tree(&r);
-        assert_eq!(tree.nodes[1].1.label(), Some("dash i newfile.txt"));
+        assert_eq!(tree.nodes[1].1.label(), Some("i newfile.txt"));
         // Second item (index 1)
         let mut r2 = make_renderer_with_list(&["-i newfile.txt", "+l dir"]);
         r2.list_index = 1;
         let tree2 = build_tree(&r2);
-        assert_eq!(tree2.nodes[1].1.label(), Some("arrow right l dir"));
+        assert_eq!(tree2.nodes[1].1.label(), Some("ra l dir"));
     }
 
     #[test]
