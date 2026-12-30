@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Keys that said nothing in insert mode now speak. Up and Down say the line the caret lands on. Shift+Up, Shift+Down, Shift+Home and Shift+End say what they passed over. Delete says the character it took, and Backspace and Delete on a selection say what went. A password field says a `*` for each character.
+
 ## 0.2.13
 
 Needs sicompass-sdk 0.9.21 (plugin protocol 1.8).

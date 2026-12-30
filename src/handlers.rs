@@ -1302,12 +1302,7 @@ fn announce_caret_line(r: &mut AppRenderer) {
         .unwrap_or("")
         .trim_end_matches(['\n', '\r']);
     let text = if line.trim().is_empty() {
-        let blank = sicompass_sdk::localize::t("speech-blank-line");
-        if blank == "speech-blank-line" {
-            "blank".to_string()
-        } else {
-            blank
-        }
+        localized("speech-blank-line", "blank")
     } else if !query && r.masks_input() {
         "*".repeat(line.chars().count())
     } else {
@@ -5268,7 +5263,9 @@ pub fn handle_backspace(r: &mut AppRenderer) {
             // `input_buffer` and runs `apply_insert_session_chunk`, which would
             // corrupt the edit session InputSearch is searching within.
             let deleted = if has_selection(r) {
+                let deleted = selected_text(r);
                 delete_selection(r);
+                announce_deleted(r, &deleted);
                 None
             } else if r.cursor_position > 0 {
                 let pos = r.cursor_position.min(r.search_string.len());
@@ -5299,6 +5296,7 @@ pub fn handle_backspace(r: &mut AppRenderer) {
         | Coordinate::TabSwitcher
         | Coordinate::Meta => {
             let buffer_changed = if has_selection(r) {
+                let deleted = selected_text(r);
                 delete_selection(r);
                 r.caret.reset(sdl_ticks());
                 maybe_update_search(r);
@@ -5310,6 +5308,8 @@ pub fn handle_backspace(r: &mut AppRenderer) {
                         | Coordinate::Meta
                 ) {
                     r.speak_current_element();
+                } else {
+                    announce_deleted(r, &deleted);
                 }
                 r.needs_redraw = true;
                 true
@@ -6727,8 +6727,9 @@ pub fn handle_shift_home(r: &mut AppRenderer) {
         r.selection_anchor = Some(r.cursor_position);
     }
     let pos = r.cursor_position.min(active_text_buf(r).len());
-    let buf = active_text_buf(r).to_owned();
-    r.cursor_position = find_line_start(&buf, pos);
+    let to = find_line_start(active_text_buf(r), pos);
+    r.cursor_position = to;
+    announce_passed(r, pos, to);
     r.caret.reset(sdl_ticks());
     r.needs_redraw = true;
 }
@@ -6738,10 +6739,11 @@ pub fn handle_shift_end(r: &mut AppRenderer) {
     if r.selection_anchor.is_none() {
         r.selection_anchor = Some(r.cursor_position);
     }
-    let buf = active_text_buf(r).to_owned();
-    let buf_len = buf.len();
-    let pos = r.cursor_position.min(buf_len);
-    r.cursor_position = find_line_end(&buf, pos).min(buf_len);
+    let buf = active_text_buf(r);
+    let pos = r.cursor_position.min(buf.len());
+    let to = find_line_end(buf, pos).min(buf.len());
+    r.cursor_position = to;
+    announce_passed(r, pos, to);
     r.caret.reset(sdl_ticks());
     r.needs_redraw = true;
 }
@@ -6776,11 +6778,30 @@ fn move_caret_over(r: &mut AppRenderer, to: usize, extend: bool) {
         clear_selection(r);
     }
     r.cursor_position = to;
-    let (a, b) = (from.min(to), from.max(to));
-    let passed = active_text_buf(r)[a..b].trim().to_owned();
-    announce_run(r, &passed);
+    announce_passed(r, from, to);
     r.caret.reset(sdl_ticks());
     r.needs_redraw = true;
+}
+
+/// Say the text between two places in the field, after the caret went from one to the
+/// other. Nothing when it did not move.
+fn announce_passed(r: &mut AppRenderer, from: usize, to: usize) {
+    let passed = active_text_buf(r)[from.min(to)..from.max(to)].to_owned();
+    announce_stretch(r, &passed);
+}
+
+/// Say a stretch of the field as one run, without the space round it. A stretch of
+/// nothing but space and line breaks says "blank", as an empty line does, except in a
+/// password field, where every character is a star.
+fn announce_stretch(r: &mut AppRenderer, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    match text.trim() {
+        "" if r.masks_input() => announce_run(r, text),
+        "" => announce_text(r, &localized("speech-blank-line", "blank")),
+        trimmed => announce_run(r, trimmed),
+    }
 }
 
 /// The mouse: put the caret at byte `to` of the field being edited, with the
@@ -6902,7 +6923,7 @@ pub fn handle_delete_word_back(r: &mut AppRenderer) {
         r.cursor_position = pos;
         r.selection_anchor = Some(from);
     }
-    delete_selected_and_say(r, handle_backspace);
+    handle_backspace(r);
 }
 
 /// Ctrl+Delete: delete the selection, or on to the end of the word.
@@ -6916,23 +6937,31 @@ pub fn handle_delete_word_forward(r: &mut AppRenderer) {
         r.cursor_position = pos;
         r.selection_anchor = Some(to);
     }
-    delete_selected_and_say(r, handle_delete_forward);
+    handle_delete_forward(r);
 }
 
-/// Delete the selection through `delete`, then say what went where the field
-/// has no list row to speak instead (insert, scroll search, the search in an
-/// element), the way Backspace says the character it deleted.
-fn delete_selected_and_say(r: &mut AppRenderer, delete: fn(&mut AppRenderer)) {
-    let deleted = selection_range(r)
+/// The selected text, empty when nothing is selected.
+fn selected_text(r: &AppRenderer) -> String {
+    selection_range(r)
         .and_then(|(a, b)| active_text_buf(r).get(a..b))
-        .map(str::to_owned)
-        .unwrap_or_default();
-    delete(r);
-    if matches!(
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Say what Backspace or Delete took out, where the field has no list row to speak
+/// instead (insert, scroll search, the search in an element). One character is said as
+/// a typed one is, a selection as one run.
+fn announce_deleted(r: &mut AppRenderer, deleted: &str) {
+    if !matches!(
         r.coordinate.base(),
         Coordinate::Insert | Coordinate::ScrollSearch | Coordinate::InputSearch
     ) {
-        announce_run(r, deleted.trim());
+        return;
+    }
+    let mut chars = deleted.chars();
+    match (chars.next(), chars.next()) {
+        (Some(ch), None) => announce_char(r, ch),
+        _ => announce_stretch(r, deleted),
     }
 }
 
@@ -6956,7 +6985,8 @@ fn insert_visual_lines(r: &AppRenderer) -> Vec<sicompass_sdk::input::InputLine> 
 }
 
 /// Up/Down in insert mode: same column on the adjacent visual line, to the
-/// start of the text from the first line and to the end from the last.
+/// start of the text from the first line and to the end from the last. Says the line it
+/// lands on, or what it passed over when it grows the selection.
 fn move_vertically_insert(r: &mut AppRenderer, down: bool, extend: bool) {
     let lines = insert_visual_lines(r);
     let pos = r.cursor_position.min(r.input_buffer.len());
@@ -6975,6 +7005,11 @@ fn move_vertically_insert(r: &mut AppRenderer, down: bool, extend: bool) {
     let (new_pos, goal) = sicompass_sdk::input::vertical(&r.input_buffer, &lines, pos, goal, down);
     r.cursor_position = new_pos;
     r.insert_goal = goal.map(|col| (new_pos, col));
+    if extend {
+        announce_passed(r, pos, new_pos);
+    } else {
+        announce_caret_line(r);
+    }
     r.caret.reset(sdl_ticks());
     r.needs_redraw = true;
 }
@@ -7006,17 +7041,20 @@ pub fn handle_shift_down_insert(r: &mut AppRenderer) {
 /// Delete the character at the cursor (or selected range) in insert modes.
 pub fn handle_delete_forward(r: &mut AppRenderer) {
     if has_selection(r) {
+        let deleted = selected_text(r);
         delete_selection(r);
         r.caret.reset(sdl_ticks());
         maybe_update_search(r);
+        announce_deleted(r, &deleted);
         r.needs_redraw = true;
         return;
     }
     let pos = r.cursor_position;
     if pos < active_text_buf(r).len() {
-        active_text_buf_mut(r).remove(pos); // byte-correct: removes a whole char
+        let deleted = active_text_buf_mut(r).remove(pos); // byte-correct: removes a whole char
         r.caret.reset(sdl_ticks());
         maybe_update_search(r);
+        announce_deleted(r, deleted.encode_utf8(&mut [0; 4]));
         r.needs_redraw = true;
     }
 }
@@ -14193,6 +14231,104 @@ mod tests {
         handle_backspace(&mut r);
         assert_eq!(announced_text(&r).as_deref(), Some("i"));
         assert_eq!(r.input_buffer, "h");
+    }
+
+    #[test]
+    fn delete_says_the_character_it_took() {
+        let mut r = make_input_renderer("ñi");
+        handle_delete_forward(&mut r);
+        assert_eq!(announced_text(&r).as_deref(), Some("ñ"));
+        assert_eq!(r.input_buffer, "i");
+        // Nothing after the caret, so nothing went and nothing new is said.
+        r.pending_announcement = None;
+        r.cursor_position = 1;
+        handle_delete_forward(&mut r);
+        assert_eq!(announced_text(&r), None);
+    }
+
+    /// Two of the same in a row have to differ, or the second is not spoken.
+    #[test]
+    fn deleting_the_same_character_twice_is_said_twice() {
+        let mut r = make_input_renderer("aa");
+        handle_delete_forward(&mut r);
+        let first = r.pending_announcement.clone();
+        handle_delete_forward(&mut r);
+        assert_eq!(announced_text(&r).as_deref(), Some("a"));
+        assert_ne!(r.pending_announcement, first);
+    }
+
+    #[test]
+    fn deleting_a_selection_says_what_went() {
+        for delete in [handle_delete_forward, handle_backspace] {
+            let mut r = make_input_renderer("one two three");
+            r.selection_anchor = Some(3);
+            r.cursor_position = 7;
+            delete(&mut r);
+            assert_eq!(announced_text(&r).as_deref(), Some("two"));
+            assert_eq!(r.input_buffer, "one three");
+        }
+    }
+
+    #[test]
+    fn up_and_down_say_the_line_they_land_on() {
+        let mut r = make_input_renderer("first\n\nlast");
+        r.cursor_position = 0;
+        handle_down_insert(&mut r);
+        assert_eq!(announced_text(&r).as_deref(), Some("blank"));
+        handle_down_insert(&mut r);
+        assert_eq!(announced_text(&r).as_deref(), Some("last"));
+        handle_up_insert(&mut r);
+        handle_up_insert(&mut r);
+        assert_eq!(announced_text(&r).as_deref(), Some("first"));
+    }
+
+    /// The line on screen, not the whole paragraph it is a part of.
+    #[test]
+    fn down_says_the_wrapped_line() {
+        let mut r = make_wrapped_renderer();
+        r.cursor_position = 0;
+        handle_down_insert(&mut r);
+        assert_eq!(announced_text(&r).as_deref(), Some("three"));
+    }
+
+    #[test]
+    fn growing_the_selection_by_line_says_what_it_passed() {
+        let mut r = make_input_renderer("ab cd\n\nef");
+        r.cursor_position = 3;
+        handle_shift_home(&mut r);
+        assert_eq!(announced_text(&r).as_deref(), Some("ab"));
+        handle_shift_end(&mut r);
+        assert_eq!(announced_text(&r).as_deref(), Some("ab cd"));
+        handle_shift_down_insert(&mut r);
+        assert_eq!(announced_text(&r).as_deref(), Some("blank"));
+        // Already at the start of this empty line: nothing was passed.
+        r.pending_announcement = None;
+        handle_shift_home(&mut r);
+        assert_eq!(announced_text(&r), None);
+    }
+
+    #[test]
+    fn the_line_keys_and_delete_never_say_a_password() {
+        let keys: [fn(&mut AppRenderer); 6] = [
+            handle_up_insert,
+            handle_down_insert,
+            handle_shift_up_insert,
+            handle_shift_down_insert,
+            handle_shift_home,
+            handle_shift_end,
+        ];
+        for key in keys {
+            let mut r = make_input_renderer("s3cret");
+            r.input_is_password = true;
+            r.cursor_position = 3;
+            key(&mut r);
+            let said = announced_text(&r).unwrap();
+            assert!(!said.is_empty() && said.chars().all(|c| c == '*'), "{said}");
+        }
+        let mut r = make_input_renderer("s3cret");
+        r.input_is_password = true;
+        handle_delete_forward(&mut r);
+        assert_eq!(announced_text(&r).as_deref(), Some("*"));
     }
 
     // -----------------------------------------------------------------------
