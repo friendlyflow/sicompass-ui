@@ -1975,7 +1975,17 @@ impl AppRenderer {
                         .as_ref()
                         .is_some_and(|k| strip_display(&o.key) == strip_display(k))
             };
-            let idx = match levels.last().unwrap().iter().position(matches_seg) {
+            // By the id where that row has one: others may read the same.
+            let parent_id = parent_key.as_deref().and_then(crate::provider::row_id);
+            let has_parent_id = |e: &FfonElement| {
+                e.as_obj()
+                    .is_some_and(|o| crate::provider::row_id(&o.key) == parent_id)
+            };
+            let level = levels.last().unwrap();
+            let by_id = parent_id
+                .as_ref()
+                .and_then(|_| level.iter().position(has_parent_id));
+            let idx = match by_id.or_else(|| level.iter().position(matches_seg)) {
                 Some(i) => i,
                 None => break, // can't descend further — graft what matched
             };

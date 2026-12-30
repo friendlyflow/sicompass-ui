@@ -5,6 +5,7 @@
 
 use crate::app_state::{AppRenderer, CommandPhase, Coordinate, History, Task, WindowAction};
 use crate::list;
+use crate::provider::{LevelTexts, RowSegment, row_id};
 use sicompass_sdk::ffon::{FfonElement, IdArray, get_ffon_at_id, next_layer_exists};
 use sicompass_sdk::placeholders::{I_PLACEHOLDER, is_i_placeholder};
 use sicompass_sdk::tags;
@@ -229,6 +230,7 @@ fn record_placeholder_fs_create(
     name: &str,
     undo_elem: FfonElement,
     session_start: Option<usize>,
+    typed: &TypedRow,
 ) -> bool {
     let is_fs = r
         .current_id
@@ -248,7 +250,7 @@ fn record_placeholder_fs_create(
         None,
         Some(undo_elem),
     );
-    reposition_after_placeholder_commit(r, name);
+    reposition_after_placeholder_commit(r, name, typed);
     true
 }
 
@@ -257,20 +259,68 @@ fn record_placeholder_fs_create(
 /// undo step is already recorded — either by `record_placeholder_fs_create`
 /// (an `FsOp::Create`) or by the provider itself (e.g. the text editor's
 /// first-line write into an empty file, which emits its own `ProviderOp`).
-fn reposition_after_placeholder_commit(r: &mut AppRenderer, name: &str) {
+///
+/// Several rows may read the same (two notes with one text). Of those it is the one
+/// whose id was not there before, and else the one nearest to where it was typed.
+fn reposition_after_placeholder_commit(r: &mut AppRenderer, name: &str, typed: &TypedRow) {
     list::create_list_current_layer(r);
     // Labels render as "{prefix} {content}" (e.g. "-i file.txt"); match the
     // content after the first space.
-    if let Some(i) = r.total_list.iter().position(|item| {
+    let reads_as_typed = |item: &crate::app_state::RenderListItem| {
         item.label
             .split_once(' ')
             .map(|(_, c)| c)
             .unwrap_or(&item.label)
             == name
-    }) && let Some(id) = r.total_list.get(i).map(|it| it.id.clone())
+    };
+    let is_known = |item: &crate::app_state::RenderListItem| {
+        let at = item.id.last().unwrap_or(0);
+        get_ffon_at_id(&r.ffon, &item.id)
+            .and_then(|rows| rows.get(at))
+            .and_then(|row| row_id(elem_key(row)))
+            .is_none_or(|id| typed.ids_before.contains(&id))
+    };
+    if let Some(i) = r
+        .total_list
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| reads_as_typed(item))
+        .min_by_key(|(_, item)| {
+            let at = item.id.last().unwrap_or(0);
+            (is_known(item), at.abs_diff(typed.at))
+        })
+        .map(|(i, _)| i)
+        && let Some(id) = r.total_list.get(i).map(|it| it.id.clone())
     {
         r.current_id = id;
         r.list_index = i;
+    }
+}
+
+/// Where a new row is being typed and which ids its list has, taken before the commit:
+/// the refresh after it moves the cursor and gives the row its own id.
+struct TypedRow {
+    at: usize,
+    ids_before: std::collections::HashSet<String>,
+}
+
+impl TypedRow {
+    fn at_cursor(r: &AppRenderer) -> Self {
+        TypedRow {
+            at: r.current_id.last().unwrap_or(0),
+            ids_before: get_ffon_at_id(&r.ffon, &r.current_id)
+                .unwrap_or(&[])
+                .iter()
+                .filter_map(|row| row_id(elem_key(row)))
+                .collect(),
+        }
+    }
+}
+
+fn elem_key(e: &FfonElement) -> &str {
+    match e {
+        FfonElement::Str(s) => s,
+        FfonElement::Obj(o) => &o.key,
     }
 }
 
@@ -360,7 +410,7 @@ fn active_path_is_filesystem(r: &AppRenderer) -> bool {
 /// `drwxr-xr-x … <input>Downloads</input>`, and `strip_display` would keep the
 /// permissions prefix and corrupt the path. Shared by Right and scroll mode's
 /// prefetch so the two can never walk different paths.
-fn nav_segment(key: &str, use_input_name: bool) -> String {
+pub(crate) fn nav_segment(key: &str, use_input_name: bool) -> String {
     if use_input_name {
         crate::provider::element_nav_name(key)
     } else {
@@ -377,14 +427,14 @@ pub fn navigate_right_raw(r: &mut AppRenderer) -> bool {
         return false;
     }
 
-    // Extract segment name (`nav_segment`) + whether the Obj already has
-    // children (static vs lazy) + link URL.
+    // Extract segment name (`nav_segment`, as `push_row` takes it) + whether the
+    // Obj already has children (static vs lazy) + link URL.
     let use_input_name = active_path_is_filesystem(r);
     let (segment, has_children, link_url) = {
         let depth = item_id.depth();
         let last_idx = item_id.get(depth.saturating_sub(1)).unwrap_or(0);
-        let elem = get_ffon_at_id(&r.ffon, &item_id).and_then(|s| s.get(last_idx));
-        match elem {
+        let rows = get_ffon_at_id(&r.ffon, &item_id).unwrap_or(&[]);
+        match rows.get(last_idx) {
             Some(FfonElement::Obj(o)) => {
                 let link = if tags::has_link(&o.key) {
                     tags::extract_link(&o.key)
@@ -392,7 +442,7 @@ pub fn navigate_right_raw(r: &mut AppRenderer) -> bool {
                     None
                 };
                 (
-                    nav_segment(&o.key, use_input_name),
+                    LevelTexts::of(rows, use_input_name).segment(&o.key),
                     !o.children.is_empty(),
                     link,
                 )
@@ -437,7 +487,7 @@ pub fn navigate_right_raw(r: &mut AppRenderer) -> bool {
         // currentId.depth > 1). Skip at depth 1 (that's choosing which provider to enter,
         // not a real path segment).
         if item_id.depth() >= 2 {
-            crate::provider::push_path(r, &segment);
+            crate::provider::push_row(r, &segment);
         }
         let mut new_id = item_id;
         new_id.push(0);
@@ -460,7 +510,7 @@ pub fn navigate_right_raw(r: &mut AppRenderer) -> bool {
         // target Obj (never rebuilding the provider root) keeps user-added
         // sibling nodes intact.
         if item_id.depth() >= 2 {
-            crate::provider::push_path(r, &segment);
+            crate::provider::push_row(r, &segment);
         }
         let provider_idx = item_id.get(0).unwrap_or(0);
         let mut children = match r.providers.get_mut(provider_idx) {
@@ -1517,17 +1567,18 @@ pub(crate) fn prefetch_subtree(r: &mut AppRenderer) {
     // An `Obj` worth visiting: its id and the segments from the current list
     // down to it.
     let visit = |key: &str| !tags::has_link(key) && key != "meta";
-    let mut queue: VecDeque<(IdArray, Vec<String>)> = VecDeque::new();
+    let mut queue: VecDeque<(IdArray, Vec<RowSegment>)> = VecDeque::new();
     let mut elements = 0;
     if let Some(list) = get_ffon_at_id(&r.ffon, &r.current_id) {
         elements += list.len();
+        let texts = LevelTexts::of(list, use_input_name);
         for (i, elem) in list.iter().enumerate() {
             if let FfonElement::Obj(o) = elem
                 && visit(&o.key)
             {
                 let mut id = r.current_id.clone();
                 id.set_last(i);
-                queue.push_back((id, vec![nav_segment(&o.key, use_input_name)]));
+                queue.push_back((id, vec![texts.segment(&o.key)]));
             }
         }
     }
@@ -1545,7 +1596,7 @@ pub(crate) fn prefetch_subtree(r: &mut AppRenderer) {
                 break;
             }
             for segment in &segments {
-                crate::provider::push_path(r, segment);
+                crate::provider::push_row(r, segment);
             }
             let children = r.providers[provider_idx].fetch();
             let _ = r.providers[provider_idx].take_error();
@@ -1571,6 +1622,7 @@ pub(crate) fn prefetch_subtree(r: &mut AppRenderer) {
         if segments.len() >= SCROLL_PREFETCH_MAX_DEPTH {
             continue;
         }
+        let texts = LevelTexts::of(&obj.children, use_input_name);
         for (i, child) in obj.children.iter().enumerate() {
             if let FfonElement::Obj(o) = child
                 && visit(&o.key)
@@ -1578,7 +1630,7 @@ pub(crate) fn prefetch_subtree(r: &mut AppRenderer) {
                 let mut child_id = id.clone();
                 child_id.push(i);
                 let mut child_segments = segments.clone();
-                child_segments.push(nav_segment(&o.key, use_input_name));
+                child_segments.push(texts.segment(&o.key));
                 queue.push_back((child_id, child_segments));
             }
         }
@@ -3900,6 +3952,7 @@ pub fn handle_enter_insert(r: &mut AppRenderer) {
                 r.placeholder_insert_mode = false;
                 let cancel = r.placeholder_cancel.take();
                 let undo_id = r.current_id.clone();
+                let typed = TypedRow::at_cursor(r);
                 let tl_before = r.active_timeline().entries.len();
                 let committed = crate::provider::commit_edit(r, &old_content, &name);
                 if refused(r, committed, session, cancel) {
@@ -3929,13 +3982,14 @@ pub fn handle_enter_insert(r: &mut AppRenderer) {
                     // Disk layer: on a filesystem provider, `commit_edit` created
                     // the file on disk — record an `FsOp::Create` and move onto it.
                     if provider_recorded {
-                        reposition_after_placeholder_commit(r, &name);
+                        reposition_after_placeholder_commit(r, &name, &typed);
                     } else if record_placeholder_fs_create(
                         r,
                         undo_id,
                         &name,
                         FfonElement::new_str(name.clone()),
                         session_start,
+                        &typed,
                     ) {
                         // handled by the filesystem path
                     } else {
@@ -3960,7 +4014,7 @@ pub fn handle_enter_insert(r: &mut AppRenderer) {
                             // The index the placeholder was inserted at is stale, so
                             // the cursor is put back on the row by what the user
                             // typed rather than by where they typed it.
-                            reposition_after_placeholder_commit(r, &name);
+                            reposition_after_placeholder_commit(r, &name, &typed);
                         }
                         // Retarget the per-keystroke TextChunks onto the committed
                         // Str. The I_PLACEHOLDER seeded for this edit collapses away
@@ -4024,6 +4078,7 @@ pub fn handle_enter_insert(r: &mut AppRenderer) {
                 let cancel = r.placeholder_cancel.take();
                 // Passes `key:` — the trailing colon signals Obj creation to `update_body_leaf`.
                 let undo_id = r.current_id.clone();
+                let typed = TypedRow::at_cursor(r);
                 let tl_before = r.active_timeline().entries.len();
                 let committed = crate::provider::commit_edit(r, &old_content, &format!("{key}:"));
                 if refused(r, committed, session, cancel) {
@@ -4048,13 +4103,14 @@ pub fn handle_enter_insert(r: &mut AppRenderer) {
                     // Disk layer: on a filesystem provider, `commit_edit` created
                     // the directory on disk — record an `FsOp::Create`.
                     if provider_recorded {
-                        reposition_after_placeholder_commit(r, &key);
+                        reposition_after_placeholder_commit(r, &key, &typed);
                     } else if record_placeholder_fs_create(
                         r,
                         undo_id,
                         &key,
                         FfonElement::new_obj(&key),
                         session_start,
+                        &typed,
                     ) {
                         // handled by the filesystem path
                     } else {
@@ -4071,7 +4127,7 @@ pub fn handle_enter_insert(r: &mut AppRenderer) {
                             r.current_id.set_last(star_idx);
                         } else if provider_declared_structural_edit(r) {
                             // See the `PlaceholderKind::Str` arm.
-                            reposition_after_placeholder_commit(r, &key);
+                            reposition_after_placeholder_commit(r, &key, &typed);
                         }
                         // Retarget the per-keystroke TextChunks onto the committed
                         // Obj (see the PlaceholderKind::Str arm above).
@@ -7055,6 +7111,7 @@ pub fn handle_delete_forward(r: &mut AppRenderer) {
         let deleted = selected_text(r);
         delete_selection(r);
         r.caret.reset(sdl_ticks());
+        edited_text_to_row(r);
         maybe_update_search(r);
         announce_deleted(r, &deleted);
         r.needs_redraw = true;
@@ -7064,9 +7121,18 @@ pub fn handle_delete_forward(r: &mut AppRenderer) {
     if pos < active_text_buf(r).len() {
         let deleted = active_text_buf_mut(r).remove(pos); // byte-correct: removes a whole char
         r.caret.reset(sdl_ticks());
+        edited_text_to_row(r);
         maybe_update_search(r);
         announce_deleted(r, deleted.encode_utf8(&mut [0; 4]));
         r.needs_redraw = true;
+    }
+}
+
+/// [`apply_insert_session_chunk`] for the keys that also work in a search (paste, cut,
+/// Delete), where the text being edited is no row's.
+fn edited_text_to_row(r: &mut AppRenderer) {
+    if r.coordinate == Coordinate::Insert {
+        apply_insert_session_chunk(r);
     }
 }
 
@@ -7618,6 +7684,7 @@ pub fn handle_ctrl_x(r: &mut AppRenderer) {
         }
         delete_selection(r);
         r.caret.reset(sdl_ticks());
+        edited_text_to_row(r);
         maybe_update_search(r);
         r.needs_redraw = true;
         return;
@@ -7802,11 +7869,12 @@ pub fn handle_ctrl_shift_c(r: &mut AppRenderer) {
 /// Ctrl+V — paste from system clipboard (insert modes), file paste (filebrowser), or FFON paste.
 /// Put pasted text at the caret and say it, since no key says it. A filter mode goes on
 /// to speak the row it landed on.
-fn insert_pasted_text(r: &mut AppRenderer, text: &str) {
+pub fn insert_pasted_text(r: &mut AppRenderer, text: &str) {
     let pos = r.cursor_position.min(active_text_buf(r).len());
     active_text_buf_mut(r).insert_str(pos, text);
     r.cursor_position = pos + text.len();
     r.caret.reset(sdl_ticks());
+    edited_text_to_row(r);
     announce_run(r, text);
     maybe_update_search(r);
     r.needs_redraw = true;
@@ -14272,6 +14340,56 @@ mod tests {
             .store(true, std::sync::atomic::Ordering::Relaxed);
         insert_pasted_text(&mut r, "XY");
         assert_eq!(announced_text(&r).as_deref(), Some("XY"));
+    }
+
+    /// The row is what a provider that owns its tree is handed on Enter (notes), so an
+    /// edit that left it behind was an edit lost: a note that was only pasted was not
+    /// saved, until one more character was typed after it.
+    #[test]
+    fn every_edit_of_the_text_reaches_the_row() {
+        use sicompass_sdk::ffon::get_ffon_at_id;
+
+        type Edit = fn(&mut AppRenderer);
+        let edits: [(&str, Edit, &str); 4] = [
+            ("paste", |r| insert_pasted_text(r, "a\nb"), "a\nbone two"),
+            ("delete", handle_delete_forward, "ne two"),
+            ("delete word", handle_delete_word_forward, " two"),
+            (
+                "cut",
+                |r| {
+                    r.selection_anchor = Some(4);
+                    handle_ctrl_x(r);
+                },
+                "two",
+            ),
+        ];
+        for (what, edit, want) in edits {
+            let mut root = FfonElement::new_obj("notes".to_owned());
+            root.as_obj_mut()
+                .unwrap()
+                .push(FfonElement::Str(tags::format_input("one two")));
+            let mut r = AppRenderer::new();
+            r.ffon = vec![root];
+            r.current_id = IdArray::new();
+            r.current_id.push(0);
+            r.current_id.push(0);
+            populate_input_buffer(&mut r);
+            begin_insert_session(&mut r);
+            r.coordinate = Coordinate::Insert;
+            r.cursor_position = 0;
+
+            edit(&mut r);
+
+            let row = |r: &AppRenderer| {
+                get_ffon_at_id(&r.ffon, &r.current_id).unwrap()[0]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            };
+            assert_eq!(row(&r), tags::format_input(&r.input_buffer), "{what}");
+            assert_eq!(row(&r), tags::format_input(want), "{what}");
+            assert_eq!(r.active_timeline().entries.len(), 1, "{what}: undoable");
+        }
     }
 
     /// Neither the word "blank" nor a short count tells where a password has spaces.

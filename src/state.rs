@@ -1122,14 +1122,18 @@ fn refill_levels_to_cursor(r: &mut AppRenderer) {
                 break;
             }
         }
-        // By name where a row has it, since rows may have moved.
+        // By name where a row has it, since rows may have moved. Of several with that
+        // name, the one nearest to where it was.
+        let saved = r.current_id.get(level + 1).unwrap_or(0);
         let named = segments.get(level).and_then(|name| {
-            entered.children.iter().position(|e| {
+            let has_name = |e: &FfonElement| {
                 e.as_obj()
                     .is_some_and(|o| sicompass_sdk::tags::strip_display(&o.key) == *name)
-            })
+            };
+            (0..entered.children.len())
+                .filter(|i| has_name(&entered.children[*i]))
+                .min_by_key(|i| i.abs_diff(saved))
         });
-        let saved = r.current_id.get(level + 1).unwrap_or(0);
         let last = entered.children.len() - 1;
         id.push(named.unwrap_or(saved).min(last));
     }

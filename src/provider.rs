@@ -38,6 +38,88 @@ pub fn push_path(renderer: &mut AppRenderer, segment: &str) {
     }
 }
 
+/// The id a provider gave a row, `<id>5</id>` in front of its `<input>`. Only there:
+/// what is inside the field is the user's own text, which may look like one.
+pub(crate) fn row_id(raw: &str) -> Option<String> {
+    let prefix = raw.split("<input>").next().unwrap_or(raw);
+    sicompass_sdk::tags::extract_id(prefix)
+}
+
+/// A row the cursor goes into, as a provider is told of it by [`push_row`].
+#[derive(Clone, Debug)]
+pub(crate) struct RowSegment {
+    /// What the row says (`handlers::nav_segment`), which is what a provider goes by.
+    text: String,
+    /// The row itself, where it has an id and another row on its level says the same.
+    raw: Option<String>,
+}
+
+/// How often each text stands on a level, to know which rows [`push_row`] must tell
+/// apart. Empty where no row has an id, since there is nothing to tell them apart by.
+pub(crate) struct LevelTexts {
+    counts: std::collections::HashMap<String, usize>,
+    use_input_name: bool,
+}
+
+impl LevelTexts {
+    pub(crate) fn of(rows: &[sicompass_sdk::ffon::FfonElement], use_input_name: bool) -> Self {
+        let mut counts = std::collections::HashMap::new();
+        if rows.iter().any(|e| row_id(elem_raw(e)).is_some()) {
+            for row in rows {
+                *counts
+                    .entry(crate::handlers::nav_segment(elem_raw(row), use_input_name))
+                    .or_insert(0) += 1;
+            }
+        }
+        LevelTexts {
+            counts,
+            use_input_name,
+        }
+    }
+
+    pub(crate) fn segment(&self, key: &str) -> RowSegment {
+        let text = crate::handlers::nav_segment(key, self.use_input_name);
+        let shared = self.counts.get(&text).is_some_and(|n| *n > 1);
+        RowSegment {
+            raw: (shared && row_id(key).is_some()).then(|| key.to_owned()),
+            text,
+        }
+    }
+}
+
+/// Tell the active provider which row the cursor goes into.
+///
+/// Providers go by the row's text. Where another row says the same, the provider is
+/// asked which one it opened ([`Provider::fetch_subtree_parent_key`]), and if that has
+/// another id it is told again with the whole row, id and all. A provider that does not
+/// answer with an id, or does not know its own row by it, is left with the text.
+pub(crate) fn push_row(renderer: &mut AppRenderer, row: &RowSegment) {
+    let Some(p) = get_active_provider(renderer) else {
+        return;
+    };
+    let Some(raw) = &row.raw else {
+        p.push_path(&row.text);
+        return;
+    };
+    let want = row_id(raw);
+    let start = p.current_path().to_owned();
+    p.push_path(&row.text);
+    let opened = p.fetch_subtree_parent_key().and_then(|key| row_id(&key));
+    if opened.is_none() || opened == want {
+        return;
+    }
+    if p.current_path() != start {
+        p.pop_path();
+    }
+    p.push_path(raw);
+    if p.fetch_subtree_parent_key().and_then(|key| row_id(&key)) != want {
+        if p.current_path() != start {
+            p.pop_path();
+        }
+        p.push_path(&row.text);
+    }
+}
+
 /// Pop the last path segment from the active provider.
 pub fn pop_path(renderer: &mut AppRenderer) {
     if let Some(p) = get_active_provider(renderer) {
@@ -100,22 +182,42 @@ pub fn sync_inmemory_provider_path_to_cursor(renderer: &mut AppRenderer) {
     let mut anc = IdArray::new();
     anc.push(idx);
     let mut segs: Vec<String> = Vec::new();
+    // The same rows for `push_row`, for when a text alone does not name one.
+    let mut rows: Vec<RowSegment> = Vec::new();
+    let mut deepest_id = None;
     for level in 1..depth.saturating_sub(1) {
         let i = renderer.current_id.get(level).unwrap_or(0);
         anc.push(i);
-        let key = get_ffon_at_id(&renderer.ffon, &anc)
-            .and_then(|slice| slice.get(i))
-            .map(elem_raw)
-            .unwrap_or("");
+        let slice = get_ffon_at_id(&renderer.ffon, &anc).unwrap_or(&[]);
+        let key = slice.get(i).map(elem_raw).unwrap_or("");
         segs.push(tags::strip_display(key).to_string());
+        rows.push(LevelTexts::of(slice, false).segment(key));
+        deepest_id = row_id(key);
     }
     let path = if segs.is_empty() {
         "/".to_owned()
     } else {
         format!("/{}", segs.join("/"))
     };
-    if let Some(p) = renderer.providers.get_mut(idx) {
-        p.set_current_path(&path);
+    let Some(p) = renderer.providers.get_mut(idx) else {
+        return;
+    };
+    p.set_current_path(&path);
+    // The path is made of texts, and one of them stands on its level more than once:
+    // walk down row by row instead, where the provider can say which row it opened.
+    if rows.iter().any(|row| row.raw.is_some())
+        && p.fetch_subtree_parent_key()
+            .is_some_and(|key| row_id(&key).is_some())
+    {
+        p.set_current_path("/");
+        for row in &rows {
+            push_row(renderer, row);
+        }
+        let p = &mut renderer.providers[idx];
+        let arrived = p.fetch_subtree_parent_key().and_then(|key| row_id(&key));
+        if deepest_id.is_some() && arrived != deepest_id {
+            p.set_current_path(&path);
+        }
     }
 }
 
@@ -409,6 +511,39 @@ pub(crate) fn element_nav_name(raw: &str) -> String {
     }
 }
 
+/// A row to find again after its list was read anew.
+pub(crate) struct RowMark {
+    id: Option<String>,
+    name: String,
+    at: usize,
+}
+
+impl RowMark {
+    /// The row reading `raw`, now at `at` in its list.
+    pub(crate) fn of(raw: &str, at: usize) -> Self {
+        RowMark {
+            id: row_id(raw),
+            name: element_nav_name(raw),
+            at,
+        }
+    }
+
+    /// Where it is in `rows`: the row with its id, whatever it says now. For a row
+    /// without one, or whose id is gone, the row of its name. Of several, the one
+    /// nearest to where it was.
+    pub(crate) fn find(&self, rows: &[sicompass_sdk::ffon::FfonElement]) -> Option<usize> {
+        let nearest = |is_it: &dyn Fn(&str) -> bool| {
+            (0..rows.len())
+                .filter(|i| is_it(elem_raw(&rows[*i])))
+                .min_by_key(|i| i.abs_diff(self.at))
+        };
+        self.id
+            .as_ref()
+            .and_then(|id| nearest(&|raw| row_id(raw).as_ref() == Some(id)))
+            .or_else(|| nearest(&|raw| element_nav_name(raw) == self.name))
+    }
+}
+
 /// Index of the first child at `id`'s level whose navigable name equals `name`.
 fn locate_child_by_name(
     ffon: &[sicompass_sdk::ffon::FfonElement],
@@ -550,8 +685,10 @@ pub fn refresh_visible_path(renderer: &mut AppRenderer) {
     // is the folder entered at level `k` to reach level `k+1` (k = 2 … depth-1).
     // Captured before any re-fetch — via the `<input>` identity so a properties
     // prefix doesn't leak in, and by name so a reordering (sort) toggle can't
-    // lose our place.
-    let segment_at = |renderer: &AppRenderer, k: usize| -> String {
+    // lose our place. A row's id, where it has one, comes before its name.
+    let old_id = renderer.current_id.clone();
+    let cursor_at = |k: usize| old_id.get(k - 1).unwrap_or(0);
+    let mark_at = |renderer: &AppRenderer, k: usize| -> RowMark {
         let mut level_id = renderer.current_id.clone();
         while level_id.depth() > k {
             level_id.pop();
@@ -559,13 +696,12 @@ pub fn refresh_visible_path(renderer: &mut AppRenderer) {
         let cursor = level_id.last().unwrap_or(0);
         sicompass_sdk::ffon::get_ffon_at_id(&renderer.ffon, &level_id)
             .and_then(|s| s.get(cursor))
-            .map(|e| element_nav_name(elem_raw(e)))
-            .unwrap_or_default()
+            .map(|e| RowMark::of(elem_raw(e), cursor))
+            .unwrap_or_else(|| RowMark::of("", cursor))
     };
-    let segments: Vec<String> = (2..depth).map(|k| segment_at(renderer, k)).collect();
-    // The deepest-level selection, so the cursor lands on the same entry even
-    // if a sort toggle reordered the listing.
-    let leaf_name = segment_at(renderer, depth);
+    // The last is the deepest-level selection, so the cursor lands on the same entry
+    // even if a sort toggle reordered the listing.
+    let marks: Vec<RowMark> = (2..=depth).map(|k| mark_at(renderer, k)).collect();
 
     // Remember the deepest path so it can be restored after walking up. The
     // provider's root path is *not* assumed to be "/" — we only ever pop the
@@ -585,12 +721,11 @@ pub fn refresh_visible_path(renderer: &mut AppRenderer) {
         }
 
         // The descended child's (already-refreshed) subtree, if this isn't the leaf.
-        let preserved: Option<(String, Vec<FfonElement>)> = if k < depth {
-            let seg = segments[k - 2].clone();
+        let preserved: Option<Vec<FfonElement>> = if k < depth {
             sicompass_sdk::ffon::get_ffon_at_id(&renderer.ffon, &level_id)
-                .and_then(|slice| slice.iter().find(|e| element_nav_name(elem_raw(e)) == seg))
+                .and_then(|slice| slice.get(cursor_at(k)))
                 .and_then(|e| e.as_obj())
-                .map(|o| (seg, o.children.clone()))
+                .map(|o| o.children.clone())
         } else {
             None
         };
@@ -605,11 +740,9 @@ pub fn refresh_visible_path(renderer: &mut AppRenderer) {
                 sicompass_sdk::placeholders::I_PLACEHOLDER.to_owned(),
             ));
         }
-        if let Some((seg, kids)) = preserved
-            && let Some(obj) = children
-                .iter_mut()
-                .find(|e| element_nav_name(elem_raw(e)) == seg)
-                .and_then(|e| e.as_obj_mut())
+        if let Some(kids) = preserved
+            && let Some(at) = marks[k - 2].find(&children)
+            && let Some(obj) = children[at].as_obj_mut()
         {
             obj.children = kids;
         }
@@ -634,12 +767,9 @@ pub fn refresh_visible_path(renderer: &mut AppRenderer) {
     new_id.push(idx);
     for k in 2..=depth {
         new_id.push(0);
-        let name = if k < depth {
-            &segments[k - 2]
-        } else {
-            &leaf_name
-        };
-        let pos = locate_child_by_name(&renderer.ffon, &new_id, name).unwrap_or(0);
+        let pos = sicompass_sdk::ffon::get_ffon_at_id(&renderer.ffon, &new_id)
+            .and_then(|rows| marks[k - 2].find(rows))
+            .unwrap_or(0);
         new_id.set_last(pos);
     }
     renderer.current_id = new_id;
@@ -2086,6 +2216,120 @@ mod tests {
         let p = MockProvider::new("test", vec![]);
         let r = make_renderer_with_provider(p);
         assert_eq!(current_path(&r), "/");
+    }
+
+    // --- push_row: which of several rows that read the same ---
+
+    /// Opens rows by what they say, the last of several like a map of labels does, and
+    /// by the whole row if `knows_rows`. Says which one it opened if `says_which`.
+    struct TwinProvider {
+        path: Vec<String>,
+        rendered: String,
+        knows_rows: bool,
+        says_which: bool,
+    }
+
+    const TWINS: [&str; 3] = [
+        "<id>1</id><input>same</input>",
+        "<id>2</id><input>other</input>",
+        "<id>3</id><input>same</input>",
+    ];
+
+    impl Provider for TwinProvider {
+        fn name(&self) -> &str {
+            "twins"
+        }
+        fn fetch(&mut self) -> Vec<FfonElement> {
+            TWINS.map(|row| FfonElement::new_obj(row)).to_vec()
+        }
+        fn push_path(&mut self, segment: &str) {
+            let row = TWINS
+                .iter()
+                .rev()
+                .find(|row| {
+                    (self.knows_rows && **row == segment) || element_nav_name(row) == segment
+                })
+                .map(|row| row_id(row).unwrap());
+            if let Some(id) = row {
+                self.path.push(id);
+            }
+            self.rendered = format!("/{}", self.path.join("/"));
+        }
+        fn pop_path(&mut self) {
+            self.path.pop();
+            self.rendered = format!("/{}", self.path.join("/"));
+        }
+        fn current_path(&self) -> &str {
+            &self.rendered
+        }
+        fn fetch_subtree_parent_key(&mut self) -> Option<String> {
+            let id = self.path.last().filter(|_| self.says_which)?;
+            TWINS
+                .iter()
+                .find(|row| row_id(row).as_ref() == Some(id))
+                .map(|row| (*row).to_owned())
+        }
+    }
+
+    /// The path after going into `TWINS[row]`, and 1 if the whole row was there to tell.
+    fn go_into_twin(row: usize, knows_rows: bool, says_which: bool) -> (String, usize) {
+        let mut p = TwinProvider {
+            path: Vec::new(),
+            rendered: "/".to_owned(),
+            knows_rows,
+            says_which,
+        };
+        let rows = p.fetch();
+        let segment = LevelTexts::of(&rows, false).segment(TWINS[row]);
+        let mut r = AppRenderer::new();
+        r.providers.push(Box::new(p));
+        r.current_id = IdArray::new();
+        r.current_id.push(0);
+        r.current_id.push(row);
+        push_row(&mut r, &segment);
+        let path = current_path(&r).to_owned();
+        (path, segment.raw.iter().count())
+    }
+
+    #[test]
+    fn a_row_that_reads_like_another_is_opened_by_its_id() {
+        assert_eq!(go_into_twin(0, true, true), ("/1".to_owned(), 1));
+        assert_eq!(go_into_twin(2, true, true), ("/3".to_owned(), 1));
+        // Nothing else says this, so its text is enough.
+        assert_eq!(go_into_twin(1, true, true), ("/2".to_owned(), 0));
+    }
+
+    /// One that does not know its rows by id gets what it always got, one level down.
+    #[test]
+    fn a_provider_that_goes_by_text_alone_is_left_with_the_text() {
+        assert_eq!(go_into_twin(0, false, true), ("/3".to_owned(), 1));
+        assert_eq!(go_into_twin(0, false, false), ("/3".to_owned(), 1));
+        assert_eq!(go_into_twin(0, true, false), ("/3".to_owned(), 1));
+    }
+
+    #[test]
+    fn rows_without_ids_are_told_by_their_text() {
+        let rows = vec![FfonElement::new_obj("same"), FfonElement::new_obj("same")];
+        assert!(LevelTexts::of(&rows, false).segment("same").raw.is_none());
+    }
+
+    /// An id in what the user typed is text, not the row's.
+    #[test]
+    fn a_row_id_is_read_only_in_front_of_the_field() {
+        assert_eq!(row_id("<id>4</id><input>x</input>").as_deref(), Some("4"));
+        assert_eq!(row_id("<input><id>4</id>x</input>"), None);
+    }
+
+    #[test]
+    fn a_row_is_found_again_by_its_id_then_by_its_name() {
+        let rows: Vec<_> = TWINS.map(|row| FfonElement::new_obj(row)).to_vec();
+        // Its id, although it moved and says something else now.
+        let mark = RowMark::of("<id>1</id><input>old words</input>", 2);
+        assert_eq!(mark.find(&rows), Some(0));
+        // No id: the name, nearest to where it was.
+        assert_eq!(RowMark::of("<input>same</input>", 2).find(&rows), Some(2));
+        assert_eq!(RowMark::of("<input>same</input>", 0).find(&rows), Some(0));
+        assert_eq!(RowMark::of("<input>gone</input>", 0).find(&rows), None);
     }
 
     // --- sync_inmemory_provider_path_to_cursor (Ctrl+F search desync) ---
