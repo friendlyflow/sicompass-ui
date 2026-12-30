@@ -14,6 +14,9 @@
 - The arrow before the name of the parent is said, and shown in braille, as `la` where it was `arrow left`.
 - Keys that said nothing in insert mode now speak. Up and Down say the line the caret lands on. Shift+Up, Shift+Down, Shift+Home and Shift+End say what they passed over. Delete says the character it took, and Backspace and Delete on a selection say what went. A password field says a `*` for each character.
 - On a Linux desktop that lets Orca hear the keyboard, the field you type in is a real text field to Orca, with its text, lines, cursor and selection. Orca's echo by character, word and sentence works, where only echo by key did. Orca says the moves and deletes in the field too, by its own rules, and the app no longer says them there. A hidden password is never handed over.
+- The field you type in is a real text field to NVDA and VoiceOver as well. On Windows that is while NVDA runs, another screen reader there gets what it got before.
+- A key typed in insert mode is always heard, whatever the screen reader's echo is set to. The app asks Orca which keys it says, reads it from NVDA's configuration, and says the ones they leave out. With VoiceOver it says every character. In Orca the key is spoken only, and braille keeps showing the field. The two searches that are typed over a text (in scroll mode and in a field) do the same, where Orca with key echo off left them silent.
+- Opening a field says what is in the input, and no longer the rest of its row.
 
 ## 0.2.13
 

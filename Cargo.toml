@@ -101,7 +101,7 @@ tracing = "0.1"
 [target.'cfg(target_os = "linux")'.dependencies]
 accesskit_unix = "0.23"
 # Asking the session bus whether a screen reader can hear the keyboard
-# (`accesskit_sdl::compositor_lends_the_keyboard`). accesskit_unix already links it.
+# and what it says of it (`typing_echo`). accesskit_unix already links it.
 zbus = { version = "5.5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [target.'cfg(unix)'.dependencies]
@@ -111,7 +111,8 @@ libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 accesskit_windows = "0.35"
-windows = { version = "0.62", features = ["Win32_Foundation"] }
+# WindowsAndMessaging: whether NVDA runs (`typing_echo`).
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 # See the long note on this same key in sicompass's `src/sicompass/Cargo.toml`:
 # it must stay Windows-only, because `-DSDL_LIBC=OFF` breaks SDL's own build on
 # Linux.

@@ -6494,9 +6494,12 @@ pub(crate) fn announce_text(r: &mut AppRenderer, text: &str) {
 /// insertion (clipboard paste or an IME commit) is announced as one run, masked
 /// to `*` per character in password fields. No-op on empty text.
 ///
-/// A screen reader that hears the keyboard says a typed key itself, so a single key is
-/// left to it. Not in a password field, where it stays silent on purpose and the `*` is
-/// all there is, and not a paste or an IME commit, which are not one key.
+/// A key is always heard, and once. A screen reader that hears the keyboard says a single
+/// key itself if it is set to, and the app says it if not (`typing_echo`). In a field the
+/// screen reader reads, that is speech alone where it can be: the key is in braille already,
+/// in its place in the line, and a message would cover it. In a password field the screen
+/// reader stays silent on purpose and the `*` is all there is, and a paste or an IME commit
+/// is not one key.
 pub(crate) fn announce_typed_text(r: &mut AppRenderer, text: &str) {
     let mut chars = text.chars();
     let Some(first) = chars.next() else {
@@ -6507,7 +6510,16 @@ pub(crate) fn announce_typed_text(r: &mut AppRenderer, text: &str) {
             && r.keys_heard_by_screen_reader
                 .load(std::sync::atomic::Ordering::Relaxed)
         {
-            return;
+            let in_field = r.screen_reader_reads_field();
+            if r.typing_echo.says(first, in_field) {
+                return;
+            }
+            if in_field {
+                if !r.typing_echo.speak(text) {
+                    announce_text(r, text);
+                }
+                return;
+            }
         }
         announce_char(r, first);
         return;
@@ -14433,6 +14445,33 @@ mod tests {
         handle_input(&mut r, "h");
         assert_eq!(announced_text(&r), None);
         assert_eq!(r.input_buffer, "h", "it is still typed");
+    }
+
+    /// Orca with its key echo off says no key, and it must be heard all the same.
+    #[test]
+    fn a_key_the_screen_reader_leaves_out_is_said_by_the_app() {
+        use crate::typing_echo::{Ask, Said};
+        let mut r = make_input_renderer("");
+        r.keys_heard_by_screen_reader
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        r.typing_echo.set(Said::NOTHING, false);
+        handle_input(&mut r, "h");
+        assert_eq!(announced_text(&r).as_deref(), Some("h"));
+
+        // Where it takes speech alone, it gets that, and braille keeps the field.
+        r.pending_announcement = None;
+        let asked = r.typing_echo.listen();
+        r.typing_echo.set(Said::NOTHING, true);
+        handle_input(&mut r, "i");
+        assert_eq!(asked.try_recv(), Ok(Ask::Speak("i".to_owned())));
+        assert_eq!(announced_text(&r), None);
+        assert_eq!(r.input_buffer, "hi");
+
+        // A search is no text field to it, so its key is announced, in braille too.
+        r.coordinate = Coordinate::ScrollSearch;
+        handle_input(&mut r, "j");
+        assert_eq!(announced_text(&r).as_deref(), Some("j"));
+        assert!(asked.try_recv().is_err());
     }
 
     /// A paste is no key, so nothing else says it. Even one character.

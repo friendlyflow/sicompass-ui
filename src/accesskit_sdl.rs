@@ -55,6 +55,9 @@ pub struct AccessKitAdapter {
     /// Which node the focused row is. See [`ElementIds`].
     #[cfg(target_os = "linux")]
     element_ids: ElementIds,
+    /// When the screen reader was last asked what it says of typed keys.
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    asked_echo: std::time::Instant,
     #[cfg(target_os = "windows")]
     adapter: accesskit_windows::SubclassingAdapter,
     #[cfg(target_os = "macos")]
@@ -181,18 +184,14 @@ impl AccessKitAdapter {
     /// "accessibility disabled" and skip all subsequent calls.
     #[allow(unused_variables)]
     pub fn new(window: &sdl3::video::Window, renderer: &AppRenderer) -> Option<Self> {
+        renderer
+            .typing_echo
+            .start(&renderer.keys_heard_by_screen_reader);
+
         // ---- Linux (AT-SPI2) ------------------------------------------------
         #[cfg(target_os = "linux")]
         {
             let registered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            // On its own thread, so a stuck session bus never holds up the window.
-            let keys_heard = std::sync::Arc::clone(&renderer.keys_heard_by_screen_reader);
-            std::thread::spawn(move || {
-                keys_heard.store(
-                    compositor_lends_the_keyboard(),
-                    std::sync::atomic::Ordering::Relaxed,
-                );
-            });
             let initial_tree = build_tree(renderer);
             let adapter = accesskit_unix::Adapter::new(
                 ActivationHandlerImpl {
@@ -207,6 +206,7 @@ impl AccessKitAdapter {
                 registered,
                 awaiting_late_registration: false,
                 element_ids: ElementIds::default(),
+                asked_echo: std::time::Instant::now(),
             });
         }
 
@@ -236,7 +236,10 @@ impl AccessKitAdapter {
                 },
                 ActivateHandler,
             );
-            return Some(AccessKitAdapter { adapter });
+            return Some(AccessKitAdapter {
+                adapter,
+                asked_echo: std::time::Instant::now(),
+            });
         }
 
         // ---- macOS (NSAccessibility) ----------------------------------------
@@ -294,15 +297,24 @@ impl AccessKitAdapter {
             // Only while a screen reader listens, so a computer without one does not
             // work out the spoken label every frame.
             let element_ids = &mut self.element_ids;
+            let asked_echo = &mut self.asked_echo;
             self.adapter.update_if_active(|| {
+                follow_typing_echo(renderer, asked_echo);
                 let element = element_ids.for_row(renderer);
                 build_tree_with_element(renderer, element)
             });
         }
 
         #[cfg(target_os = "windows")]
-        if let Some(events) = self.adapter.update_if_active(|| build_tree(renderer)) {
-            events.raise();
+        {
+            let asked_echo = &mut self.asked_echo;
+            let events = self.adapter.update_if_active(|| {
+                follow_typing_echo(renderer, asked_echo);
+                build_tree(renderer)
+            });
+            if let Some(events) = events {
+                events.raise();
+            }
         }
 
         // macOS: choose the live-region text *before* borrowing `self.adapter`
@@ -416,6 +428,16 @@ impl AccessKitAdapter {
             return true;
         }
         false
+    }
+}
+
+/// Ask the screen reader again what it says of typed keys, once a second at most: the user
+/// can change it while the window is open.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn follow_typing_echo(renderer: &AppRenderer, asked: &mut std::time::Instant) {
+    if asked.elapsed() >= std::time::Duration::from_secs(1) {
+        *asked = std::time::Instant::now();
+        renderer.typing_echo.look_again();
     }
 }
 
@@ -708,24 +730,6 @@ fn build_tree(renderer: &AppRenderer) -> TreeUpdate {
     build_tree_with_element(renderer, ELEMENT_ID)
 }
 
-/// Whether this session has the service that lets Orca hear the keyboard on Wayland, the
-/// compositor's `org.freedesktop.a11y.KeyboardMonitor`. Where it does, Orca says typed keys
-/// itself, as the user set it to, and the app saying them too is every key twice. Where it
-/// does not, the app's echo is the only one there is.
-#[cfg(target_os = "linux")]
-fn compositor_lends_the_keyboard() -> bool {
-    let Ok(connection) = zbus::blocking::Connection::session() else {
-        return false;
-    };
-    let Ok(bus) = zbus::blocking::fdo::DBusProxy::new(&connection) else {
-        return false;
-    };
-    let Ok(name) = zbus::names::BusName::try_from("org.freedesktop.a11y.Manager") else {
-        return false;
-    };
-    bus.name_has_owner(name).unwrap_or(false)
-}
-
 /// Picks the node the focused row is, so that moving between rows with similar names is
 /// spoken.
 ///
@@ -818,18 +822,15 @@ fn build_tree_with_element(renderer: &AppRenderer, element_id: NodeId) -> TreeUp
 
 /// The text field's node for the row `element`. It stays one node while the row is edited,
 /// which is what lets the adapter report what changed in it.
-#[cfg(any(not(target_os = "macos"), test))]
 fn field_id(element: NodeId) -> NodeId {
     NodeId((1 << 62) + element.0)
 }
 
 /// The most characters in one text run: word starts are counted in a byte.
-#[cfg(any(not(target_os = "macos"), test))]
 const RUN_CHARS: usize = 255;
 
 /// The field being edited as a text field: its text in runs, one for each line on screen,
 /// and the caret and selection in it.
-#[cfg(any(not(target_os = "macos"), test))]
 fn push_field(
     renderer: &AppRenderer,
     element_id: NodeId,
@@ -912,17 +913,8 @@ fn push_field(
     }
 
     let mut field = Node::new(Role::MultilineTextInput);
-    // What the row says beside the text, as the window draws it: no tags, no id, and no
-    // placeholder mark.
-    let name = format!(
-        "{} {}",
-        crate::view::insert_line_prefix(&renderer.input_prefix, renderer.placeholder_insert_mode),
-        crate::view::strip_for_insert_line(&renderer.input_suffix)
-    );
-    let name = speech_content(&name);
-    if !name.trim().is_empty() {
-        field.set_label(name.trim());
-    }
+    // No name: it would be said, and shown in braille, in front of the text. The row was
+    // read before it was opened, and only what is in the field is being edited.
     field.set_language(detect_language(text).unwrap_or_else(|| ui_locale.to_owned()));
     field.set_children((0..runs.len()).map(run_id).collect::<Vec<_>>());
     let caret = position(renderer.cursor_position);
@@ -1012,21 +1004,32 @@ fn build_tree_macos(renderer: &AppRenderer, spoken: &str, spoken_lang: &str) -> 
     let mut root = Node::new(Role::Window);
     root.set_label(Box::<str>::from(renderer.a11y_name.as_str()));
     root.set_language(ui_locale.clone());
-    root.set_children(vec![ELEMENT_ID, ANNOUNCEMENT_ID]);
+    let reads_field = renderer.screen_reader_reads_field();
+    let focus = if reads_field {
+        field_id(ELEMENT_ID)
+    } else {
+        ELEMENT_ID
+    };
+    root.set_children(vec![focus, ANNOUNCEMENT_ID]);
     nodes.push((ROOT_ID, root));
 
     // ---- Focusable anchor --------------------------------------------------
     // Label only, so exploring the app with the VoiceOver cursor still reads
     // the current item. Speech itself comes from the live region below.
-    let (element_label, element_content) = current_element(renderer);
-    let mut elem = Node::new(Role::ListItem);
-    elem.add_action(accesskit::Action::Click);
-    if let Some(rect) = focus_bounds(renderer) {
-        elem.set_bounds(rect);
+    // While a field is edited it is the field itself, a text field to VoiceOver.
+    if reads_field {
+        push_field(renderer, ELEMENT_ID, &ui_locale, &mut nodes);
+    } else {
+        let (element_label, element_content) = current_element(renderer);
+        let mut elem = Node::new(Role::ListItem);
+        elem.add_action(accesskit::Action::Click);
+        if let Some(rect) = focus_bounds(renderer) {
+            elem.set_bounds(rect);
+        }
+        elem.set_label(Box::<str>::from(element_label.as_str()));
+        elem.set_language(detect_language(&element_content).unwrap_or_else(|| ui_locale.clone()));
+        nodes.push((ELEMENT_ID, elem));
     }
-    elem.set_label(Box::<str>::from(element_label.as_str()));
-    elem.set_language(detect_language(&element_content).unwrap_or_else(|| ui_locale.clone()));
-    nodes.push((ELEMENT_ID, elem));
 
     // ---- The one announcement channel --------------------------------------
     let mut ann = Node::new(Role::ListItem);
@@ -1049,7 +1052,7 @@ fn build_tree_macos(renderer: &AppRenderer, spoken: &str, spoken_lang: &str) -> 
         nodes,
         tree: Some(TreeInfo::new(ROOT_ID)),
         tree_id: TreeId::ROOT,
-        focus: ELEMENT_ID,
+        focus,
     }
 }
 
@@ -1247,23 +1250,17 @@ mod tests {
         assert_eq!(caret, 8);
     }
 
+    /// The name would be said before the text. Only the input is, when it is opened.
     #[test]
-    fn the_fields_name_is_its_row_without_tags_or_marks() {
-        let name = |prefix: &str, suffix: &str, placeholder: bool| {
+    fn the_field_has_no_name() {
+        for (prefix, suffix) in [("<id>7</id>First name: ", ""), ("", " km"), ("i ", "")] {
             let mut r = field_renderer("abc", 0);
             r.input_prefix = prefix.to_owned();
             r.input_suffix = suffix.to_owned();
-            r.placeholder_insert_mode = placeholder;
             let update = build_tree(&r);
             let field = update.nodes.iter().find(|(id, _)| *id == update.focus);
-            field.unwrap().1.label().map(str::to_owned)
-        };
-        assert_eq!(
-            name("<id>7</id>First name: ", "", false).as_deref(),
-            Some("First name:")
-        );
-        assert_eq!(name("", " km", false).as_deref(), Some("km"));
-        assert_eq!(name("i ", "", true), None);
+            assert_eq!(field.unwrap().1.label(), None, "{prefix:?} {suffix:?}");
+        }
     }
 
     /// The screen reader reads the field as it gets the focus, so the text is not said
@@ -2201,6 +2198,17 @@ mod tests {
             assert_eq!(tree.focus, ELEMENT_ID);
             let tree = build_tree_macos(&make_renderer_with_list(&["a"]), "", "");
             assert_eq!(tree.focus, ELEMENT_ID);
+        }
+
+        #[test]
+        fn an_edited_field_is_the_focus_and_the_announcement_stays() {
+            let tree = build_tree_macos(&field_renderer("abc", 3), "c", "en");
+            assert_eq!(tree.focus, field_id(ELEMENT_ID));
+            assert_eq!(announcement_value(&tree).as_deref(), Some("c"));
+            let tree = accesskit_consumer::Tree::new(tree, true);
+            let field = tree.state().focus().expect("a focused node");
+            assert_eq!(field.role(), Role::MultilineTextInput);
+            assert_eq!(field.document_range().text(), "abc");
         }
 
         #[test]

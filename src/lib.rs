@@ -58,6 +58,7 @@ pub mod sound;
 pub mod state;
 pub mod style;
 pub mod text;
+pub mod typing_echo;
 pub mod unicode_search;
 pub mod video;
 

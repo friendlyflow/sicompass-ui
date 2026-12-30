@@ -1134,10 +1134,14 @@ pub struct AppRenderer {
     /// (\u{200B}) is appended when the toggle is true; screen readers ignore it.
     pub announcement_parity: bool,
 
-    /// A screen reader here hears the keyboard and says typed keys itself, so the app
-    /// must not say them too. Set from another thread at startup, see
-    /// `accesskit_sdl::compositor_lends_the_keyboard`.
+    /// A screen reader here hears the keyboard and can say typed keys itself. Which ones it
+    /// does is `typing_echo`. True on Linux where the compositor lends Orca the keyboard
+    /// (`org.freedesktop.a11y.KeyboardMonitor`), on Windows while NVDA runs, and always on
+    /// macOS. Set from the thread `typing_echo` starts.
     pub keys_heard_by_screen_reader: std::sync::Arc<std::sync::atomic::AtomicBool>,
+
+    /// Which typed keys the screen reader says itself. The app says the others.
+    pub typing_echo: std::sync::Arc<crate::typing_echo::TypingEcho>,
 
     /// What was just typed into a search, said in front of the focused row until the next
     /// shortcut key. See [`AppRenderer::speak_typed_then_element`].
@@ -1481,6 +1485,7 @@ impl AppRenderer {
             pending_announcement: None,
             announcement_parity: false,
             keys_heard_by_screen_reader: Default::default(),
+            typing_echo: Default::default(),
             typed_speech: None,
             typed_speech_seq: 0,
             privacy_blank: false,
@@ -2092,8 +2097,9 @@ impl AppRenderer {
     }
 
     /// The screen reader is given the field being edited as a text field (see
-    /// `accesskit_sdl`), and says typing, moving and deleting in it by its own settings.
-    /// The app then says none of those itself. Only where the screen reader hears the
+    /// `accesskit_sdl`), and says moving and deleting in it by its own settings. The app then
+    /// says neither, and of what is typed only what the screen reader leaves out
+    /// (`typing_echo`). Only where the screen reader hears the
     /// keyboard, since it tells what happened by the key it heard, and never for a hidden
     /// password, whose text it is not given.
     pub fn screen_reader_reads_field(&self) -> bool {
