@@ -292,6 +292,29 @@ fn wait_for_next(app: &mut AppState, pace: &mut Pace, carried: &mut Option<Event
     }
 }
 
+/// Keep the screen on while a video plays in a window that shows, and let the desktop
+/// blank and lock it as usual otherwise. Runs on every pass of the loop, so a pause, the
+/// end, a replay and leaving the big view need nothing of their own.
+fn follow_video_playback(app: &AppState) {
+    let keep_on = app.video.as_ref().is_some_and(|a| a.player.is_playing())
+        && !app.renderer.suspended
+        && !app.window.is_minimized();
+    if keep_on != app._video.is_screen_saver_enabled() {
+        // It is that way already.
+        return;
+    }
+    if keep_on {
+        // The desktop may show this as the reason. SDL's own is "Playing a game".
+        sdl3::hint::set(
+            "SDL_SCREENSAVER_INHIBIT_ACTIVITY_NAME",
+            &sicompass_sdk::localize::t("video-keeps-screen-on"),
+        );
+        app._video.disable_screen_saver();
+    } else {
+        app._video.enable_screen_saver();
+    }
+}
+
 /// Run the application until the user quits.
 pub fn main_loop(app: &mut AppState) {
     update_window_title(app);
@@ -308,6 +331,8 @@ pub fn main_loop(app: &mut AppState) {
         // such a long frame below and re-assert window focus to recover, doing
         // programmatically what that alt-tab does. See the end of the loop.
         let frame_start = handlers::sdl_ticks();
+
+        follow_video_playback(app);
 
         // ---- Runtime maximize/restore (checkbox toggle) ---------------------
         // pending_maximized is set by a live settings change and must fire

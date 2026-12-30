@@ -193,6 +193,7 @@ hint-enter-pause = Enter  Pause
 video-playing = spielt
 video-paused = pausiert
 video-unavailable = Diese Version von Sicompass kann kein Video abspielen
+video-keeps-screen-on = Spielt ein Video ab
 
 search-no-matches = keine Treffer
 search-no-matches-yet = noch keine Treffer, sucht weiter

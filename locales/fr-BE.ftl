@@ -193,6 +193,7 @@ hint-enter-pause = Enter  Pause
 video-playing = lecture
 video-paused = en pause
 video-unavailable = Cette version de Sicompass ne peut pas lire de vidéo
+video-keeps-screen-on = Lecture d'une vidéo
 
 search-no-matches = aucun résultat
 search-no-matches-yet = aucun résultat pour l'instant, recherche en cours

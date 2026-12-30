@@ -203,6 +203,7 @@ hint-enter-pause = Enter  Pause
 video-playing = playing
 video-paused = paused
 video-unavailable = This version of Sicompass cannot play video
+video-keeps-screen-on = Playing a video
 
 search-no-matches = no matches
 search-no-matches-yet = no matches yet, still searching

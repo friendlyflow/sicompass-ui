@@ -333,6 +333,11 @@ impl Player {
         self.paused
     }
 
+    /// Pictures are moving: started, not paused and not at the end.
+    pub fn is_playing(&self) -> bool {
+        self.started_at.is_some()
+    }
+
     pub fn has_ended(&self) -> bool {
         self.ended
     }
@@ -610,6 +615,29 @@ mod tests {
         assert!(p.has_ended());
         // Nothing more after the end.
         assert_eq!(p.poll(ms(5000), &mut sink), Polled::default());
+    }
+
+    /// The screen is kept on for exactly this long (`view::follow_video_playback`), so a
+    /// paused or finished video must not count as playing.
+    #[test]
+    fn a_video_is_playing_only_between_play_and_pause_or_the_end() {
+        let mut p = player(3, false);
+        let mut sink = RecordingSink::default();
+        settle();
+        assert!(!p.is_playing(), "opened, not started");
+        p.play(ms(0), &mut sink);
+        assert!(p.is_playing());
+        p.pause(ms(10), &mut sink);
+        assert!(!p.is_playing(), "paused");
+        p.play(ms(20), &mut sink);
+        assert!(p.is_playing(), "resumed");
+        for t in (20..1000).step_by(10) {
+            if p.poll(ms(t), &mut sink).ended {
+                break;
+            }
+        }
+        assert!(p.has_ended());
+        assert!(!p.is_playing(), "ended");
     }
 
     #[test]

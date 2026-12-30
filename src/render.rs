@@ -953,6 +953,12 @@ pub fn build_app_with(cfg: &crate::app_state::AppConfig) -> Result<AppState, SiE
     // find the window's icon. See `icon::set_app_metadata_with`.
     crate::icon::set_app_metadata_with(&cfg.app_name, &cfg.app_id);
 
+    // SDL keeps the screen on for as long as its video part runs, which is meant for
+    // games: the desktop then never blanks or locks by itself. Also before `init`,
+    // which is when SDL reads it. `view::follow_video_playback` keeps the screen on
+    // while a video plays.
+    sdl3::hint::set("SDL_VIDEO_ALLOW_SCREENSAVER", "1");
+
     let sdl = sdl3::init().map_err(|e| SiError::Sdl(e.to_string()))?;
     let video = sdl.video().map_err(|e| SiError::Sdl(e.to_string()))?;
 
