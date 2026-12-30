@@ -846,8 +846,12 @@ pub fn populate_list_current_layer(renderer: &mut AppRenderer, search: &str) {
 /// rows after them wait until they are drawn ([`match_positions`]).
 const HIGHLIGHTED_AT_ONCE: usize = 200;
 
-/// The characters to highlight in row `i` of the filtered list.
+/// The characters to highlight in row `i` of the filtered list, none when it is not
+/// filtered: the last filter's positions can still be there.
 pub(crate) fn match_positions(r: &AppRenderer, i: usize) -> Vec<u32> {
+    if r.filtered_list_indices.is_empty() {
+        return Vec::new();
+    }
     if let Some(positions) = r.fuzzy_match_positions.get(i) {
         return positions.clone();
     }

@@ -12517,6 +12517,34 @@ mod tests {
         assert_eq!(r.current_list_item().unwrap().label, "- renamed");
     }
 
+    /// What a search found is only highlighted while it filters the list: not in the list
+    /// it is left for, by Escape or by Enter, from Ctrl+F or from `f`.
+    #[test]
+    fn leaving_a_search_takes_its_highlights_away() {
+        let highlighted = |r: &AppRenderer| {
+            (0..r.active_list_len()).any(|i| !list::match_positions(r, i).is_empty())
+        };
+        for extended in [true, false] {
+            for enter in [true, false] {
+                let (mut r, _) = lazy_renderer(folders, true);
+                if extended {
+                    handle_ctrl_f(&mut r);
+                } else {
+                    handle_tab(&mut r);
+                }
+                handle_input(&mut r, "o");
+                assert!(highlighted(&r));
+                if enter {
+                    handle_enter_search(&mut r);
+                } else {
+                    handle_escape(&mut r);
+                }
+                assert_eq!(r.coordinate, Coordinate::General);
+                assert!(!highlighted(&r), "extended {extended}, enter {enter}");
+            }
+        }
+    }
+
     /// A row found before its folder goes under it once that is found too, and
     /// one whose folder never is comes last.
     #[test]
