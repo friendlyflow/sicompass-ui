@@ -1283,6 +1283,9 @@ fn page_caret(r: &mut AppRenderer, down: bool) {
 /// or a query. A password says a star a character, the way typing in it does,
 /// and an empty line says "blank".
 fn announce_caret_line(r: &mut AppRenderer) {
+    if r.screen_reader_reads_field() {
+        return;
+    }
     let query = matches!(
         r.coordinate,
         Coordinate::SimpleSearch | Coordinate::InputSearch
@@ -1301,10 +1304,11 @@ fn announce_caret_line(r: &mut AppRenderer) {
         .and_then(|l| buf.get(l.start..l.end.min(buf.len())))
         .unwrap_or("")
         .trim_end_matches(['\n', '\r']);
-    let text = if line.trim().is_empty() {
-        localized("speech-blank-line", "blank")
-    } else if !query && r.masks_input() {
+    // The stars first: that a password is only spaces is nobody's business.
+    let text = if !query && r.masks_input() && !line.is_empty() {
         "*".repeat(line.chars().count())
+    } else if line.trim().is_empty() {
+        localized("speech-blank-line", "blank")
     } else {
         line.to_string()
     };
@@ -5341,7 +5345,7 @@ pub fn handle_backspace(r: &mut AppRenderer) {
                         | Coordinate::Meta
                 ) {
                     r.speak_current_element();
-                } else if took_indent {
+                } else if took_indent && !r.screen_reader_reads_field() {
                     announce_text(r, &localized("speak-unindent", "unindent"));
                 } else if let Some(ch) = deleted {
                     // Insert / scroll-search have no list selection to speak —
@@ -6509,6 +6513,9 @@ pub fn handle_select_all(r: &mut AppRenderer) {
 /// tree diff. The zero-width space sentinel appended when parity is true is
 /// universally ignored by screen readers in speech output.
 pub(crate) fn announce_char(r: &mut AppRenderer, ch: char) {
+    if r.screen_reader_reads_field() {
+        return;
+    }
     // While editing a password field, echo every character (typed or
     // cursored-over) as a masking `*` so the screen reader never speaks the
     // secret. Newlines pass through (passwords are single-line anyway).
@@ -6791,14 +6798,17 @@ fn announce_passed(r: &mut AppRenderer, from: usize, to: usize) {
 }
 
 /// Say a stretch of the field as one run, without the space round it. A stretch of
-/// nothing but space and line breaks says "blank", as an empty line does, except in a
-/// password field, where every character is a star.
+/// nothing but space and line breaks says "blank", as an empty line does. In a password
+/// field every character is a star, the space round it too.
 fn announce_stretch(r: &mut AppRenderer, text: &str) {
-    if text.is_empty() {
+    if text.is_empty() || r.screen_reader_reads_field() {
+        return;
+    }
+    if r.masks_input() {
+        announce_run(r, text);
         return;
     }
     match text.trim() {
-        "" if r.masks_input() => announce_run(r, text),
         "" => announce_text(r, &localized("speech-blank-line", "blank")),
         trimmed => announce_run(r, trimmed),
     }
@@ -6976,7 +6986,7 @@ fn announce_deleted(r: &mut AppRenderer, deleted: &str) {
 /// is for a different buffer (typed since the last frame, or a masked
 /// password), the `\n`-only split is used instead: it is always a valid view of
 /// the text, just without the soft wraps.
-fn insert_visual_lines(r: &AppRenderer) -> Vec<sicompass_sdk::input::InputLine> {
+pub(crate) fn insert_visual_lines(r: &AppRenderer) -> Vec<sicompass_sdk::input::InputLine> {
     if !r.insert_lines.is_empty() && r.insert_lines_text == r.input_buffer {
         r.insert_lines.clone()
     } else {
@@ -14231,6 +14241,61 @@ mod tests {
         handle_backspace(&mut r);
         assert_eq!(announced_text(&r).as_deref(), Some("i"));
         assert_eq!(r.input_buffer, "h");
+    }
+
+    /// A screen reader that reads the field says these itself.
+    #[test]
+    fn in_a_field_the_screen_reader_reads_the_app_says_no_move_or_delete() {
+        let keys: [fn(&mut AppRenderer); 12] = [
+            handle_text_cursor_left,
+            handle_text_cursor_right,
+            handle_up_insert,
+            handle_down_insert,
+            handle_shift_up_insert,
+            handle_shift_down_insert,
+            handle_shift_home,
+            handle_home,
+            handle_word_right,
+            handle_delete_forward,
+            handle_backspace,
+            handle_delete_word_back,
+        ];
+        for (i, key) in keys.into_iter().enumerate() {
+            let mut r = make_input_renderer("one two\nthree");
+            r.keys_heard_by_screen_reader
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            r.cursor_position = 5;
+            key(&mut r);
+            assert_eq!(announced_text(&r), None, "key {i}");
+        }
+    }
+
+    #[test]
+    fn a_paste_is_still_said_in_a_field_the_screen_reader_reads() {
+        let mut r = make_input_renderer("");
+        r.keys_heard_by_screen_reader
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        insert_pasted_text(&mut r, "XY");
+        assert_eq!(announced_text(&r).as_deref(), Some("XY"));
+    }
+
+    /// Neither the word "blank" nor a short count tells where a password has spaces.
+    #[test]
+    fn the_spaces_in_a_password_are_stars_too() {
+        let say = |text: &str, key: fn(&mut AppRenderer)| {
+            let mut r = make_input_renderer(text);
+            r.input_is_password = true;
+            r.cursor_position = text.len();
+            key(&mut r);
+            announced_text(&r)
+        };
+        assert_eq!(say("    ", handle_up_insert).as_deref(), Some("****"));
+        assert_eq!(say("    ", handle_home).as_deref(), Some("****"));
+        assert_eq!(say(" abc ", handle_shift_home).as_deref(), Some("*****"));
+        assert_eq!(
+            say(" abc ", handle_delete_word_back).as_deref(),
+            Some("*****")
+        );
     }
 
     #[test]

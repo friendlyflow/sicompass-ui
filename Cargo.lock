@@ -2441,6 +2441,7 @@ name = "sicompass-ui"
 version = "0.2.13"
 dependencies = [
  "accesskit",
+ "accesskit_consumer",
  "accesskit_macos",
  "accesskit_unix",
  "accesskit_windows",

@@ -1088,7 +1088,7 @@ fn draw_window_controls(app: &mut AppState) {
 /// A placeholder's `i ` / `ci ` marker invites typing into a new element; it is
 /// not part of what is being written, so it is gone as soon as the edit starts.
 /// `input_prefix` still holds it, because the commit paths read it.
-fn insert_line_prefix(raw: &str, placeholder_mode: bool) -> String {
+pub(crate) fn insert_line_prefix(raw: &str, placeholder_mode: bool) -> String {
     if placeholder_mode || matches!(raw.trim(), "i" | "ci") {
         return String::new();
     }
@@ -1104,7 +1104,7 @@ fn insert_line_prefix(raw: &str, placeholder_mode: bool) -> String {
 /// text — `strip_display` already drops the tag and its content, and this does
 /// the same for the one place that cannot use it (a prefix holds half a tag
 /// pair, which `strip_display` is not built to read).
-fn strip_for_insert_line(raw: &str) -> String {
+pub(crate) fn strip_for_insert_line(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(open) = rest.find("<id>") {

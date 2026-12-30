@@ -760,6 +760,12 @@ fn build_tree_with_element(renderer: &AppRenderer, element_id: NodeId) -> TreeUp
     // app-generated announcement / root nodes.
     let ui_locale = sicompass_sdk::localize::current_locale();
 
+    // ---- The field being edited, where the screen reader reads it ----------
+    if renderer.screen_reader_reads_field() {
+        push_field(renderer, element_id, &ui_locale, &mut nodes);
+        return finish_tree(renderer, ui_locale, nodes, field_id(element_id));
+    }
+
     // ---- Single focused element node (mirrors C's ELEMENT_ID) --------------
     let (element_label, element_content) = current_element(renderer);
     // A password row is a password field to the screen reader, so that it does
@@ -785,6 +791,145 @@ fn build_tree_with_element(renderer: &AppRenderer, element_id: NodeId) -> TreeUp
     elem.set_language(elem_lang);
     nodes.push((element_id, elem));
 
+    let focus = if renderer.total_list.is_empty() && !renderer.search_found_nothing() {
+        ROOT_ID
+    } else {
+        element_id
+    };
+    finish_tree(renderer, ui_locale, nodes, focus)
+}
+
+/// The text field's node for the row `element`. It stays one node while the row is edited,
+/// which is what lets the adapter report what changed in it.
+#[cfg(any(not(target_os = "macos"), test))]
+fn field_id(element: NodeId) -> NodeId {
+    NodeId((1 << 62) + element.0)
+}
+
+/// The most characters in one text run: word starts are counted in a byte.
+#[cfg(any(not(target_os = "macos"), test))]
+const RUN_CHARS: usize = 255;
+
+/// The field being edited as a text field: its text in runs, one for each line on screen,
+/// and the caret and selection in it.
+#[cfg(any(not(target_os = "macos"), test))]
+fn push_field(
+    renderer: &AppRenderer,
+    element_id: NodeId,
+    ui_locale: &str,
+    nodes: &mut Vec<(NodeId, accesskit::Node)>,
+) {
+    let text = renderer.input_buffer.as_str();
+
+    // Where each run starts. A line takes what follows it up to the next one, its line
+    // break or the space it wrapped at included, so the runs together are the text.
+    let mut line_starts: Vec<usize> = crate::handlers::insert_visual_lines(renderer)
+        .iter()
+        .map(|line| line.start)
+        .filter(|&at| at > 0 && at <= text.len() && text.is_char_boundary(at))
+        .collect();
+    line_starts.insert(0, 0);
+    line_starts.dedup();
+
+    // (start byte, end byte, goes on from the run before)
+    let mut runs: Vec<(usize, usize, bool)> = Vec::new();
+    for (i, &start) in line_starts.iter().enumerate() {
+        let end = line_starts.get(i + 1).copied().unwrap_or(text.len());
+        let mut from = start;
+        for (count, (at, _)) in text[start..end].char_indices().enumerate() {
+            if count > 0 && count % RUN_CHARS == 0 {
+                runs.push((from, start + at, from > start));
+                from = start + at;
+            }
+        }
+        runs.push((from, end, from > start));
+    }
+
+    // Ids of their own for each field, so a run never moves from one field to another.
+    let run_id = |i: usize| NodeId((1 << 63) + (element_id.0 << 24) + i as u64);
+    let position = |byte: usize| {
+        let mut byte = byte.min(text.len());
+        while !text.is_char_boundary(byte) {
+            byte -= 1;
+        }
+        // Between two runs is the start of the second.
+        let i = runs
+            .iter()
+            .rposition(|&(start, ..)| start <= byte)
+            .unwrap_or(0);
+        accesskit::TextPosition {
+            node: run_id(i),
+            character_index: text[runs[i].0..byte].chars().count(),
+        }
+    };
+
+    for (i, &(start, end, goes_on)) in runs.iter().enumerate() {
+        let value = &text[start..end];
+        let mut run = Node::new(Role::TextRun);
+        run.set_value(value);
+        run.set_character_lengths(
+            value
+                .chars()
+                .map(|c| c.len_utf8() as u8)
+                .collect::<Vec<u8>>(),
+        );
+        let mut after_space = text[..start]
+            .chars()
+            .next_back()
+            .is_none_or(char::is_whitespace);
+        let mut word_starts = Vec::new();
+        for (index, c) in value.chars().enumerate() {
+            if after_space && !c.is_whitespace() {
+                word_starts.push(index as u8);
+            }
+            after_space = c.is_whitespace();
+        }
+        run.set_word_starts(word_starts);
+        if goes_on {
+            run.set_previous_on_line(run_id(i - 1));
+        }
+        if runs.get(i + 1).is_some_and(|next| next.2) {
+            run.set_next_on_line(run_id(i + 1));
+        }
+        nodes.push((run_id(i), run));
+    }
+
+    let mut field = Node::new(Role::MultilineTextInput);
+    // What the row says beside the text, as the window draws it: no tags, no id, and no
+    // placeholder mark.
+    let name = format!(
+        "{} {}",
+        crate::view::insert_line_prefix(&renderer.input_prefix, renderer.placeholder_insert_mode),
+        crate::view::strip_for_insert_line(&renderer.input_suffix)
+    );
+    let name = speech_content(&name);
+    if !name.trim().is_empty() {
+        field.set_label(name.trim());
+    }
+    field.set_language(detect_language(text).unwrap_or_else(|| ui_locale.to_owned()));
+    field.set_children((0..runs.len()).map(run_id).collect::<Vec<_>>());
+    let caret = position(renderer.cursor_position);
+    field.set_text_selection(accesskit::TextSelection {
+        anchor: renderer.selection_anchor.map_or(caret, position),
+        focus: caret,
+    });
+    if let Some(rect) = focus_bounds(renderer) {
+        field.set_bounds(rect);
+    }
+    nodes.push((field_id(element_id), field));
+}
+
+/// The announcement node and the window round what [`build_tree_with_element`] put in
+/// `nodes`, whose last node is the window's child that has the focus.
+#[cfg(any(not(target_os = "macos"), test))]
+fn finish_tree(
+    renderer: &AppRenderer,
+    ui_locale: String,
+    mut nodes: Vec<(NodeId, accesskit::Node)>,
+    focus: NodeId,
+) -> TreeUpdate {
+    let child = nodes.last().map_or(ROOT_ID, |(id, _)| *id);
+
     // ---- Announcement live-region node (always present) --------------------
     // Announcements (mode changes, errors, tab switches) are app-generated in
     // the active locale and usually too short to detect, so tag them with the
@@ -800,14 +945,8 @@ fn build_tree_with_element(renderer: &AppRenderer, element_id: NodeId) -> TreeUp
     let mut root_builder = Node::new(Role::Window);
     root_builder.set_label(Box::<str>::from(renderer.a11y_name.as_str()));
     root_builder.set_language(ui_locale.clone());
-    root_builder.set_children(vec![element_id, ANNOUNCEMENT_ID]);
+    root_builder.set_children(vec![child, ANNOUNCEMENT_ID]);
     nodes.insert(0, (ROOT_ID, root_builder));
-
-    let focus = if renderer.total_list.is_empty() && !renderer.search_found_nothing() {
-        ROOT_ID
-    } else {
-        element_id
-    };
 
     TreeUpdate {
         nodes,
@@ -983,6 +1122,185 @@ mod tests {
         r.pending_announcement
             .as_deref()
             .map(|s| s.trim_end_matches('\u{200B}').to_string())
+    }
+
+    // ---- The text field the screen reader reads ---------------------------
+
+    fn field_renderer(text: &str, caret: usize) -> AppRenderer {
+        let mut r = make_renderer_with_list(&["- <input>x</input>"]);
+        r.coordinate = Coordinate::Insert;
+        r.input_buffer = text.to_owned();
+        r.cursor_position = caret;
+        r.keys_heard_by_screen_reader
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        r
+    }
+
+    /// The text of the focused field, its lines, and the caret and anchor counted in
+    /// characters from the start, as the adapter would hand them to the screen reader.
+    fn read_field(r: &AppRenderer) -> (String, Vec<String>, usize, usize) {
+        let tree = accesskit_consumer::Tree::new(build_tree(r), true);
+        let state = tree.state();
+        let field = state.focus().expect("a focused node");
+        assert_eq!(field.role(), Role::MultilineTextInput);
+        assert!(field.supports_text_ranges());
+        let selection = field.raw_text_selection().expect("a caret");
+        let update = build_tree(r);
+        let runs: Vec<String> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::TextRun)
+            .map(|(_, n)| n.value().unwrap().to_owned())
+            .collect();
+        assert_eq!(runs.len(), field.data().children().len());
+        let global = |p: accesskit::TextPosition| {
+            let run = update
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == Role::TextRun)
+                .position(|(id, _)| *id == p.node)
+                .expect("a position in a run");
+            runs[..run].iter().map(|s| s.chars().count()).sum::<usize>() + p.character_index
+        };
+        (
+            field.document_range().text(),
+            runs.clone(),
+            global(selection.focus),
+            global(selection.anchor),
+        )
+    }
+
+    #[test]
+    fn an_edited_field_is_a_text_field_with_lines_and_a_caret() {
+        let r = field_renderer("héllo wörld\nsecond\n", "héllo wö".len());
+        let (text, lines, caret, anchor) = read_field(&r);
+        assert_eq!(text, "héllo wörld\nsecond\n");
+        assert_eq!(lines, ["héllo wörld\n", "second\n", ""]);
+        assert_eq!((caret, anchor), (8, 8));
+    }
+
+    #[test]
+    fn the_field_carries_the_selection() {
+        let mut r = field_renderer("one two", 7);
+        r.selection_anchor = Some(4);
+        let (_, _, caret, anchor) = read_field(&r);
+        assert_eq!((caret, anchor), (7, 4));
+    }
+
+    #[test]
+    fn an_empty_field_still_has_a_caret() {
+        let (text, lines, caret, _) = read_field(&field_renderer("", 0));
+        assert_eq!((text.as_str(), lines.len(), caret), ("", 1, 0));
+    }
+
+    /// Word starts are counted in a byte, so a long line is cut into runs.
+    #[test]
+    fn a_long_line_is_cut_into_runs_that_stay_one_line() {
+        let long = "ab ".repeat(200);
+        let r = field_renderer(&long, long.len());
+        let (text, runs, caret, _) = read_field(&r);
+        assert_eq!(text, long);
+        assert_eq!(runs.len(), 3);
+        assert_eq!(caret, 600);
+        let update = build_tree(&r);
+        let joined = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::TextRun && n.previous_on_line().is_some())
+            .count();
+        assert_eq!(joined, 2);
+    }
+
+    /// The lines are the ones on screen, and the space a line wrapped at is still there.
+    #[test]
+    fn a_wrapped_field_has_the_lines_on_screen() {
+        use sicompass_sdk::input::InputLine;
+        let mut r = field_renderer("one two three", 8);
+        r.insert_lines = [(0, 7), (8, 13)]
+            .map(|(start, end)| InputLine {
+                start,
+                end,
+                indent_cols: 0,
+            })
+            .to_vec();
+        r.insert_lines_text = r.input_buffer.clone();
+        let (text, lines, caret, _) = read_field(&r);
+        assert_eq!(text, "one two three");
+        assert_eq!(lines, ["one two ", "three"]);
+        assert_eq!(caret, 8);
+    }
+
+    #[test]
+    fn the_fields_name_is_its_row_without_tags_or_marks() {
+        let name = |prefix: &str, suffix: &str, placeholder: bool| {
+            let mut r = field_renderer("abc", 0);
+            r.input_prefix = prefix.to_owned();
+            r.input_suffix = suffix.to_owned();
+            r.placeholder_insert_mode = placeholder;
+            let update = build_tree(&r);
+            let field = update.nodes.iter().find(|(id, _)| *id == update.focus);
+            field.unwrap().1.label().map(str::to_owned)
+        };
+        assert_eq!(
+            name("<id>7</id>First name: ", "", false).as_deref(),
+            Some("First name:")
+        );
+        assert_eq!(name("", " km", false).as_deref(), Some("km"));
+        assert_eq!(name("i ", "", true), None);
+    }
+
+    /// The screen reader reads the field as it gets the focus, so the text is not said
+    /// with the mode as well.
+    #[test]
+    fn entering_a_field_that_is_read_says_the_mode_only() {
+        let mut r = field_renderer("hello", 0);
+        r.speak_mode_change(Some("hello".to_owned()));
+        let said = r.pending_announcement.clone().unwrap();
+        assert!(!said.contains("hello"), "{said}");
+        r.input_is_password = true;
+        r.speak_mode_change(Some("hello".to_owned()));
+        let said = r.pending_announcement.clone().unwrap();
+        assert!(said.contains("*****") && !said.contains("hello"), "{said}");
+    }
+
+    #[test]
+    fn leaving_the_field_puts_the_focus_back_on_the_row() {
+        let mut r = field_renderer("abc", 0);
+        assert_ne!(build_tree(&r).focus, ELEMENT_ID);
+        r.coordinate = Coordinate::General;
+        let update = build_tree(&r);
+        assert_eq!(update.focus, ELEMENT_ID);
+        assert!(update.nodes.iter().all(|(_, n)| n.role() != Role::TextRun));
+    }
+
+    #[test]
+    fn typing_keeps_the_fields_node() {
+        let mut r = field_renderer("a", 1);
+        let mut ids = ElementIds::default();
+        let mut focus = |r: &AppRenderer| build_tree_with_element(r, ids.for_row(r)).focus;
+        let first = focus(&r);
+        r.input_buffer.push('b');
+        r.cursor_position = 2;
+        assert_eq!(focus(&r), first);
+    }
+
+    #[test]
+    fn without_a_screen_reader_that_hears_the_keyboard_the_row_stays_a_row() {
+        let r = field_renderer("abc", 0);
+        r.keys_heard_by_screen_reader
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        let update = build_tree(&r);
+        assert!(update.nodes.iter().all(|(_, n)| n.role() != Role::TextRun));
+        assert_eq!(update.focus, ELEMENT_ID);
+    }
+
+    #[test]
+    fn a_hidden_password_is_never_given_as_text() {
+        let mut r = field_renderer("s3cret", 6);
+        r.input_is_password = true;
+        let update = build_tree(&r);
+        assert!(update.nodes.iter().all(|(_, n)| n.role() != Role::TextRun));
+        assert!(update.nodes.iter().all(|(_, n)| n.value().is_none()));
     }
 
     fn make_renderer_with_list(labels: &[&str]) -> AppRenderer {

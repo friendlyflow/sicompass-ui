@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Keys that said nothing in insert mode now speak. Up and Down say the line the caret lands on. Shift+Up, Shift+Down, Shift+Home and Shift+End say what they passed over. Delete says the character it took, and Backspace and Delete on a selection say what went. A password field says a `*` for each character.
+- On a Linux desktop that lets Orca hear the keyboard, the field you type in is a real text field to Orca, with its text, lines, cursor and selection. Orca's echo by character, word and sentence works, where only echo by key did. Orca says the moves and deletes in the field too, by its own rules, and the app no longer says them there. A hidden password is never handed over.
 
 ## 0.2.13
 

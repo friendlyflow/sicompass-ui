@@ -2042,6 +2042,21 @@ impl AppRenderer {
         self.input_is_password && !self.password_revealed
     }
 
+    /// The screen reader is given the field being edited as a text field (see
+    /// `accesskit_sdl`), and says typing, moving and deleting in it by its own settings.
+    /// The app then says none of those itself. Only where the screen reader hears the
+    /// keyboard, since it tells what happened by the key it heard, and never for a hidden
+    /// password, whose text it is not given.
+    pub fn screen_reader_reads_field(&self) -> bool {
+        matches!(
+            self.coordinate,
+            Coordinate::Insert | Coordinate::Normal | Coordinate::Visual
+        ) && !self.masks_input()
+            && self
+                .keys_heard_by_screen_reader
+                .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Set the screen-reader announcement to the current coordinate's spoken
     /// name, optionally suffixed with a context string.
     ///
@@ -2055,6 +2070,8 @@ impl AppRenderer {
     /// universally ignore it in speech output).
     pub fn speak_mode_change(&mut self, context: Option<String>) {
         let mode = self.mode_display_label();
+        // A field it reads holds the context already.
+        let context = context.filter(|_| !self.screen_reader_reads_field());
         // Never speak a password field's value: mask the spoken context so the
         // screen reader announces asterisks, not the secret.
         let context = match context {

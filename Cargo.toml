@@ -122,6 +122,8 @@ accesskit_macos = "0.27"
 
 [dev-dependencies]
 tempfile = "3"
+# What the Linux accessibility adapter reads the tree with, for the text field tests.
+accesskit_consumer = "0.39"
 
 # Local override so sicompass-sdk edits in the sibling checkout are picked up
 # immediately.
