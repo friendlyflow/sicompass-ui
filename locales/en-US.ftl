@@ -159,6 +159,7 @@ hint-tab-complete = Tab    Complete
 hint-enter-fill-input = Enter  Fill input
 speech-blank-line = blank
 escape-command-mode-first = press Escape to leave { $mode } first
+placeholder-needs-name = type a name first, a name ending in a colon can hold others
 
 # In element mode
 mode-in-element = in element mode

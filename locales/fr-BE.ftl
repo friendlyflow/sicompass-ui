@@ -149,6 +149,7 @@ hint-tab-complete = Tab    Compléter
 hint-enter-fill-input = Enter  Remplir champ
 speech-blank-line = vide
 escape-command-mode-first = appuyez sur Échap pour quitter d'abord { $mode }
+placeholder-needs-name = tapez d'abord un nom, un nom qui se termine par deux-points peut en contenir d'autres
 
 # Mode dans l'élément
 mode-in-element = mode dans l'élément

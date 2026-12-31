@@ -149,6 +149,7 @@ hint-tab-complete = Tab    Ergänzen
 hint-enter-fill-input = Enter  Eingabe füllen
 speech-blank-line = leer
 escape-command-mode-first = drücke Escape, um zuerst { $mode } zu verlassen
+placeholder-needs-name = gib zuerst einen Namen ein, ein Name mit einem Doppelpunkt am Ende kann andere enthalten
 
 # Im-Element-Modus
 mode-in-element = Im-Element-Modus

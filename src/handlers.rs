@@ -3833,11 +3833,9 @@ pub fn handle_enter_insert(r: &mut AppRenderer) {
     // `*` placeholder mode: resolve to Str or Obj at commit time.
     // All three arms return early; the normal commit path below only runs for non-placeholder edits.
     if old_content.is_empty() && r.placeholder_insert_mode {
-        match parse_placeholder_prefix(&new_content) {
+        match parse_placeholder(&new_content) {
             PlaceholderKind::Empty => {
-                r.error_message =
-                    "Enter text: '- name' or plain text → string; '+ name' or 'name:' → object"
-                        .to_owned();
+                r.error_message = sicompass_sdk::localize::t("placeholder-needs-name");
                 r.needs_redraw = true;
                 return; // stay in insert mode
             }
@@ -4611,29 +4609,16 @@ enum PlaceholderKind {
 }
 
 /// Parse text typed into a `*` placeholder:
-/// - `"- foo"` or `"foo"` (plain text, no special prefix/suffix) → `Str("foo")`
-/// - `"+ foo"` or `"foo:"` (trailing colon)                     → `Obj("foo")`
-/// - `""` / whitespace-only / prefix with empty name            → `Empty`
-fn parse_placeholder_prefix(input: &str) -> PlaceholderKind {
+/// - `"foo"`                                  → `Str("foo")`
+/// - `"foo:"` (trailing colon)                → `Obj("foo")`
+/// - `""` / whitespace-only / a lone colon    → `Empty`
+///
+/// Anything else is kept as typed, a leading `-` or `+` included: `- milk` is a
+/// line of a list in a text file, not a mark for what to make.
+fn parse_placeholder(input: &str) -> PlaceholderKind {
     let t = input.trim();
     if t.is_empty() {
         return PlaceholderKind::Empty;
-    }
-    if let Some(rest) = t.strip_prefix('+') {
-        let name = rest.trim_start().to_owned();
-        return if name.is_empty() {
-            PlaceholderKind::Empty
-        } else {
-            PlaceholderKind::Obj(name)
-        };
-    }
-    if let Some(rest) = t.strip_prefix('-') {
-        let name = rest.trim_start().to_owned();
-        return if name.is_empty() {
-            PlaceholderKind::Empty
-        } else {
-            PlaceholderKind::Str(name)
-        };
     }
     if let Some(name) = t.strip_suffix(':') {
         let name = name.trim().to_owned();
@@ -8334,7 +8319,7 @@ pub fn handle_ctrl_a_general(r: &mut AppRenderer) {
 
 /// Ctrl+Shift+I in General / General — insert a `*` placeholder before
 /// the current item and enter insert mode. At commit time the typed text determines the
-/// final type: `Str` or `Obj` (see `parse_placeholder_prefix`).
+/// final type: `Str` or `Obj` (see `parse_placeholder`).
 pub fn handle_ctrl_shift_i_placeholder(r: &mut AppRenderer) {
     let slice = match sicompass_sdk::ffon::get_ffon_at_id(&r.ffon, &r.current_id) {
         Some(s) => s,
@@ -15864,96 +15849,76 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------------
-    // parse_placeholder_prefix
+    // parse_placeholder
     // ---------------------------------------------------------------------------
 
     #[test]
     fn placeholder_plain_text_is_str() {
-        assert!(matches!(parse_placeholder_prefix("foo"), PlaceholderKind::Str(s) if s == "foo"));
+        assert!(matches!(parse_placeholder("foo"), PlaceholderKind::Str(s) if s == "foo"));
     }
 
     #[test]
-    fn placeholder_dash_prefix_is_str() {
-        assert!(matches!(parse_placeholder_prefix("- foo"), PlaceholderKind::Str(s) if s == "foo"));
+    fn placeholder_dash_is_kept_as_typed() {
+        assert!(matches!(parse_placeholder("- foo"), PlaceholderKind::Str(s) if s == "- foo"));
     }
 
     #[test]
-    fn placeholder_dash_prefix_no_space_is_str() {
-        assert!(matches!(parse_placeholder_prefix("-bar"), PlaceholderKind::Str(s) if s == "bar"));
+    fn placeholder_dash_no_space_is_kept_as_typed() {
+        assert!(matches!(parse_placeholder("-bar"), PlaceholderKind::Str(s) if s == "-bar"));
     }
 
     #[test]
-    fn placeholder_plus_prefix_is_obj() {
-        assert!(matches!(parse_placeholder_prefix("+ foo"), PlaceholderKind::Obj(s) if s == "foo"));
+    fn placeholder_plus_is_kept_as_typed() {
+        assert!(matches!(parse_placeholder("+ foo"), PlaceholderKind::Str(s) if s == "+ foo"));
     }
 
     #[test]
-    fn placeholder_plus_prefix_no_space_is_obj() {
-        assert!(matches!(parse_placeholder_prefix("+bar"), PlaceholderKind::Obj(s) if s == "bar"));
+    fn placeholder_plus_no_space_is_kept_as_typed() {
+        assert!(matches!(parse_placeholder("+bar"), PlaceholderKind::Str(s) if s == "+bar"));
     }
 
     #[test]
     fn placeholder_trailing_colon_is_obj() {
-        assert!(matches!(parse_placeholder_prefix("foo:"), PlaceholderKind::Obj(s) if s == "foo"));
+        assert!(matches!(parse_placeholder("foo:"), PlaceholderKind::Obj(s) if s == "foo"));
     }
 
     #[test]
     fn placeholder_trailing_colon_with_spaces_is_obj() {
-        assert!(
-            matches!(parse_placeholder_prefix("  foo :"), PlaceholderKind::Obj(s) if s == "foo")
-        );
+        assert!(matches!(parse_placeholder("  foo :"), PlaceholderKind::Obj(s) if s == "foo"));
     }
 
     #[test]
     fn placeholder_empty_is_empty() {
-        assert!(matches!(
-            parse_placeholder_prefix(""),
-            PlaceholderKind::Empty
-        ));
+        assert!(matches!(parse_placeholder(""), PlaceholderKind::Empty));
     }
 
     #[test]
     fn placeholder_whitespace_only_is_empty() {
-        assert!(matches!(
-            parse_placeholder_prefix("   "),
-            PlaceholderKind::Empty
-        ));
+        assert!(matches!(parse_placeholder("   "), PlaceholderKind::Empty));
     }
 
     #[test]
-    fn placeholder_lone_plus_is_empty() {
-        assert!(matches!(
-            parse_placeholder_prefix("+"),
-            PlaceholderKind::Empty
-        ));
+    fn placeholder_lone_plus_is_str() {
+        assert!(matches!(parse_placeholder("+"), PlaceholderKind::Str(s) if s == "+"));
     }
 
     #[test]
-    fn placeholder_lone_minus_is_empty() {
-        assert!(matches!(
-            parse_placeholder_prefix("-"),
-            PlaceholderKind::Empty
-        ));
+    fn placeholder_lone_minus_is_str() {
+        assert!(matches!(parse_placeholder("-"), PlaceholderKind::Str(s) if s == "-"));
     }
 
     #[test]
-    fn placeholder_plus_whitespace_only_is_empty() {
-        assert!(matches!(
-            parse_placeholder_prefix("+   "),
-            PlaceholderKind::Empty
-        ));
+    fn placeholder_plus_and_whitespace_is_str() {
+        assert!(matches!(parse_placeholder("+   "), PlaceholderKind::Str(s) if s == "+"));
     }
 
     #[test]
     fn placeholder_lone_colon_is_empty() {
-        assert!(matches!(
-            parse_placeholder_prefix(":"),
-            PlaceholderKind::Empty
-        ));
+        assert!(matches!(parse_placeholder(":"), PlaceholderKind::Empty));
     }
 
     // ---------------------------------------------------------------------------
-    // parse_placeholder_prefix — commit-path integration (handle_enter_insert)
+    // parse_placeholder — commit-path integration (handle_enter_insert)
     // ---------------------------------------------------------------------------
 
     /// Build a minimal renderer with a single-element FFON list inside a provider,
@@ -15990,35 +15955,19 @@ mod tests {
         assert!(!r.placeholder_insert_mode);
     }
 
+    /// A leading dash or plus is text like any other: one plain row, as typed.
     #[test]
-    fn placeholder_commit_dash_prefix_becomes_str() {
-        let mut r = make_placeholder_renderer();
-        r.input_buffer = "- myfile".to_owned();
-        handle_enter_insert(&mut r);
-        // After commit mode exits, current_id may shift; just verify no placeholder flag left
-        assert!(!r.placeholder_insert_mode);
-    }
-
-    #[test]
-    fn placeholder_commit_plus_prefix_becomes_obj() {
-        let mut r = make_placeholder_renderer();
-        r.input_buffer = "+ mydir".to_owned();
-        handle_enter_insert(&mut r);
-        // Element should now be an Obj
-        // After commit, cursor stays at same position; check FFON directly via depth-1 path.
-        let arr = &r.ffon;
-        if let Some(FfonElement::Obj(provider)) = arr.first() {
-            // The first child should be an Obj with key "mydir"
-            let child = provider.children.first();
-            assert!(
-                matches!(child, Some(FfonElement::Obj(o)) if o.key == "mydir"),
-                "expected Obj(mydir), got {:?}",
-                child
+    fn placeholder_commit_keeps_a_leading_dash_or_plus() {
+        for typed in ["- myfile", "+ mydir"] {
+            let mut r = make_placeholder_renderer();
+            r.input_buffer = typed.to_owned();
+            handle_enter_insert(&mut r);
+            assert_eq!(
+                r.ffon[0].as_obj().unwrap().children,
+                vec![FfonElement::new_str(format!("<input>{typed}</input>"))]
             );
-        } else {
-            panic!("root element should be an Obj provider");
+            assert!(!r.placeholder_insert_mode);
         }
-        assert!(!r.placeholder_insert_mode);
     }
 
     #[test]

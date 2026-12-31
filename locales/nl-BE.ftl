@@ -149,6 +149,7 @@ hint-tab-complete = Tab    Aanvullen
 hint-enter-fill-input = Enter  Vul invoer
 speech-blank-line = leeg
 escape-command-mode-first = druk op Escape om eerst { $mode } te verlaten
+placeholder-needs-name = typ eerst een naam, een naam die op een dubbelpunt eindigt kan andere bevatten
 
 # In-elementmodus
 mode-in-element = in-elementmodus

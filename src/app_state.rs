@@ -988,7 +988,7 @@ pub struct AppRenderer {
     pub needs_redraw: bool,
     pub input_down: bool,
     /// True when the current Insert session is for a `*` placeholder —
-    /// the typed text is interpreted by `parse_placeholder_prefix` at commit time
+    /// the typed text is interpreted by `parse_placeholder` at commit time
     /// to resolve to either a `Str` or an `Obj`.
     pub placeholder_insert_mode: bool,
 
