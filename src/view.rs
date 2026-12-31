@@ -809,6 +809,9 @@ pub fn main_loop(app: &mut AppState) {
         // ---- Scroll mode: load more of the levels below ---------------------
         crate::scroll_fill::drain(&mut app.renderer);
 
+        // ---- Files being copied and deleted, in every tab -------------------
+        crate::file_jobs::poll(&mut app.renderer);
+
         // ---- Suspended: off screen, so draw nothing -------------------------
         // A launcher the compositor has unmapped keeps its loop (events, hooks,
         // provider ticks all ran above) but must not present: nothing shows
@@ -1373,6 +1376,7 @@ fn update_view(app: &mut AppState) {
             crate::pointer::Hit::Page,
         );
         let error_msg = app.renderer.header_message().to_owned();
+        let error_color = app.renderer.header_message_color(&p);
 
         // Begin render passes
         let fr = match app.font_renderer.as_mut() {
@@ -1407,7 +1411,7 @@ fn update_view(app: &mut AppState) {
             let err_x = text_x + fr.measure_text_width(&header_shown, scale) + 10.0;
             let err_w = (win_w - err_x - 10.0).max(1.0);
             let err_shown = fr.truncate_to_width(&error_msg, scale, err_w).into_owned();
-            fr.prepare_text_for_rendering(&err_shown, err_x, header_baseline, scale, p.error);
+            fr.prepare_text_for_rendering(&err_shown, err_x, header_baseline, scale, error_color);
         }
 
         // Render scroll content — full list with pixel-smooth scrolling. Where each
@@ -1855,10 +1859,17 @@ fn update_view(app: &mut AppState) {
                 .unwrap()
                 .prepare_text_for_rendering(&header, text_x, header_baseline, scale, p.text);
             let error_msg = app.renderer.header_message().to_owned();
+            let error_color = app.renderer.header_message_color(&p);
             if !error_msg.is_empty() {
                 let fr = app.font_renderer.as_mut().unwrap();
                 let err_x = text_x + (header.len() as f32 * fr.get_width_em(scale)) + 10.0;
-                fr.prepare_text_for_rendering(&error_msg, err_x, header_baseline, scale, p.error);
+                fr.prepare_text_for_rendering(
+                    &error_msg,
+                    err_x,
+                    header_baseline,
+                    scale,
+                    error_color,
+                );
             }
 
             // Render the dashboard image (tabs band + header occupy two line_heights)
@@ -1969,6 +1980,7 @@ fn update_view(app: &mut AppState) {
             | Coordinate::Paste
             | Coordinate::Goto
             | Coordinate::Meta
+            | Coordinate::VisualList
             | Coordinate::InputSearch
     ) {
         let (prefix, text) = match app.renderer.coordinate {
@@ -1990,6 +2002,9 @@ fn update_view(app: &mut AppState) {
             Coordinate::TabSwitcher => ("switch tab: ", app.renderer.input_buffer.as_str()),
             Coordinate::Paste => ("search: ", app.renderer.input_buffer.as_str()),
             Coordinate::Meta => ("search: ", app.renderer.input_buffer.as_str()),
+            // Letters are keys in visual mode: only what its search left the list narrowed
+            // by is shown, and `f` is where it is typed.
+            Coordinate::VisualList if app.renderer.search_string.is_empty() => ("", ""),
             // SimpleSearch, Goto and InputSearch type into `search_string`.
             _ => ("search: ", app.renderer.search_string.as_str()),
         };
@@ -2006,6 +2021,10 @@ fn update_view(app: &mut AppState) {
             }
             // The one row of an empty list is not a buffer.
             Coordinate::Paste if app.renderer.buffers.list.is_empty() => " [0 items]".to_owned(),
+            Coordinate::SimpleSearch | Coordinate::VisualList if app.renderer.visual.is_some() => {
+                let checked = crate::visual::spoken_count(&app.renderer).unwrap_or_default();
+                format!(" [{row_count} items, {checked}]")
+            }
             Coordinate::SimpleSearch | Coordinate::Goto | Coordinate::Meta | Coordinate::Paste => {
                 format!(" [{row_count} items]")
             }
@@ -2021,13 +2040,17 @@ fn update_view(app: &mut AppState) {
             }
             _ => String::new(),
         };
-        Some(format!("{}{}{}", prefix, text, count_suffix))
+        Some(match prefix {
+            "" => count_suffix.trim_start().to_owned(),
+            _ => format!("{prefix}{text}{count_suffix}"),
+        })
     } else {
         None
     };
     // The `search: ` / `ext search: ` label is pinned: it stays visible while
     // an overlong query elides from the front. Byte length of that label.
     let search_pin_len = match app.renderer.coordinate {
+        Coordinate::VisualList if app.renderer.search_string.is_empty() => 0,
         // `"insert: "` (SecondCommand) is the same 8 bytes as `"search: "`.
         Coordinate::Command
         | Coordinate::SecondCommand
@@ -2035,6 +2058,7 @@ fn update_view(app: &mut AppState) {
         | Coordinate::Goto
         | Coordinate::Meta
         | Coordinate::Paste
+        | Coordinate::VisualList
         | Coordinate::InputSearch => "search: ".len(),
         Coordinate::ExtendedSearch => "ext search: ".len(),
         Coordinate::TabSwitcher => "switch tab: ".len(),
@@ -2045,6 +2069,7 @@ fn update_view(app: &mut AppState) {
     // in by the search-line draw below, read by the caret block after it.
     let mut search_caret_x: Option<f32> = None;
     let error_msg = app.renderer.header_message().to_owned();
+    let error_color = app.renderer.header_message_color(&p);
 
     // ---- Parent element snapshot -------------------------------------------
     // Always present (empty at root level), so list items are consistently
@@ -2316,7 +2341,7 @@ fn update_view(app: &mut AppState) {
         let err_x = text_x + fr.measure_text_width(&header_shown, scale) + 10.0;
         let err_w = (win_w - err_x - 10.0).max(1.0);
         let err_shown = fr.truncate_to_width(&error_msg, scale, err_w).into_owned();
-        fr.prepare_text_for_rendering(&err_shown, err_x, header_baseline, scale, p.error);
+        fr.prepare_text_for_rendering(&err_shown, err_x, header_baseline, scale, error_color);
     }
 
     // ---- Parent element (when navigated into a child level) ---------------
@@ -2443,7 +2468,8 @@ fn update_view(app: &mut AppState) {
         fr.prepare_text_for_rendering(&window.text, field_x, search_y, scale, p.text);
         search_caret_x = Some(field_x + window.caret_dx);
         // Where a click puts the caret: the query only, not the count after it.
-        if search_pin_len > 0 {
+        // Visual mode only shows it.
+        if search_pin_len > 0 && app.renderer.coordinate != Coordinate::VisualList {
             let query_len = match app.renderer.coordinate.base() {
                 Coordinate::SimpleSearch | Coordinate::InputSearch => {
                     app.renderer.search_string.len()
@@ -4917,6 +4943,7 @@ impl<'a> RowSource<'a> {
                     | Coordinate::Normal
                     | Coordinate::Visual
                     | Coordinate::SimpleSearch
+                    | Coordinate::VisualList
             );
         RowSource {
             r,
@@ -6201,7 +6228,15 @@ fn get_radio_type(label: &str) -> RadioType {
 }
 
 fn get_checkbox_type(label: &str) -> CheckboxType {
-    match toggle_prefix(label) {
+    let prefix = toggle_prefix(label);
+    if let Some(checked) = prefix.and_then(crate::list::checked_input) {
+        return if checked {
+            CheckboxType::Checked
+        } else {
+            CheckboxType::Unchecked
+        };
+    }
+    match prefix {
         Some(p) if p[1..].starts_with("cc") => CheckboxType::Checked,
         Some(p) if p[1..].starts_with('c') => CheckboxType::Unchecked,
         _ => CheckboxType::None,
@@ -6334,7 +6369,7 @@ pub(crate) fn prefix_for_display(prefix: &str) -> std::borrow::Cow<'_, str> {
         Some(b'-') => ICON_DASH,
         _ => return prefix.into(),
     };
-    let rest = &prefix[1..];
+    let rest = crate::list::letters_shown(prefix);
     if rest.trim_end_matches(' ').is_empty() {
         format!("{icon}{rest}").into()
     } else {
@@ -6547,6 +6582,8 @@ mod prefix_display_tests {
         assert!(get_radio_type("-rl x") == RadioType::Unchecked);
         assert!(get_radio_type("-rcb x") == RadioType::Checked);
         assert!(get_checkbox_type("-ci x") == CheckboxType::None);
+        assert!(get_checkbox_type("-ic x") == CheckboxType::Unchecked);
+        assert!(get_checkbox_type("+dicc x") == CheckboxType::Checked);
         assert!(get_radio_type("-cl x") == RadioType::None);
         assert!(get_checkbox_type("-rcl x") == CheckboxType::None);
         assert_eq!(prefix_for_display("-cl"), format!("{DASH} cl"));

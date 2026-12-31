@@ -574,6 +574,9 @@ pub fn record_entry(r: &mut AppRenderer, entry: TimelineEntry) {
 
 /// Apply one undo step to the active tab's timeline.
 pub fn walk_back(r: &mut AppRenderer) {
+    if undo_shared_edit(r) {
+        return;
+    }
     if r.active_timeline().entries.is_empty() {
         r.error_message = "No undo history".to_owned();
         return;
@@ -627,6 +630,20 @@ fn settle_before_history(r: &mut AppRenderer) {
         return;
     }
     crate::handlers::handle_escape(r);
+    if r.visual.is_some() {
+        // Out of its search too: undo is an action, and those end the mode.
+        crate::visual::leave(r);
+    }
+}
+
+/// Undo and redo while the checked rows are edited together: the edit is what there is to
+/// undo, and visual mode stays with its checks.
+fn undo_shared_edit(r: &mut AppRenderer) -> bool {
+    let editing = crate::visual::editing(r);
+    if editing {
+        crate::handlers::handle_escape(r);
+    }
+    editing
 }
 
 /// Drain (and throw away) any TimelineEntry that providers emitted as a side
@@ -639,6 +656,9 @@ fn discard_provider_emissions(r: &mut AppRenderer) {
 
 /// Apply one redo step to the active tab's timeline.
 pub fn walk_forward(r: &mut AppRenderer) {
+    if crate::visual::editing(r) {
+        return;
+    }
     if r.active_timeline().entries.is_empty() {
         r.error_message = "No undo history".to_owned();
         return;
@@ -760,6 +780,7 @@ fn apply_undo(r: &mut AppRenderer, entry: &TimelineEntry) {
         | TimelineEntry::ProviderOp { provider_idx, .. } => {
             dispatch_provider_undo(r, *provider_idx, entry);
         }
+        TimelineEntry::Visual { id, entries, .. } => walk_visual(r, *id, entry, entries, true),
     }
 }
 
@@ -843,6 +864,99 @@ fn apply_redo(r: &mut AppRenderer, entry: &TimelineEntry) {
         | TimelineEntry::ChatOp { provider_idx, .. }
         | TimelineEntry::ProviderOp { provider_idx, .. } => {
             dispatch_provider_redo(r, *provider_idx, entry);
+        }
+        TimelineEntry::Visual { id, entries, .. } => walk_visual(r, *id, entry, entries, false),
+    }
+}
+
+/// Undo or redo a step of visual mode: files in a job of their own, lines and names by the provider in
+/// one go, with the cursor on the first of them.
+fn walk_visual(
+    r: &mut AppRenderer,
+    visual: u64,
+    entry: &TimelineEntry,
+    entries: &[TimelineEntry],
+    is_undo: bool,
+) {
+    if crate::file_jobs::walk(r, visual, entries, is_undo) {
+        return;
+    }
+    let provider_idx = entries.iter().find_map(|e| match e {
+        TimelineEntry::FsOp { provider_idx, .. }
+        | TimelineEntry::ImapOp { provider_idx, .. }
+        | TimelineEntry::ChatOp { provider_idx, .. }
+        | TimelineEntry::ProviderOp { provider_idx, .. } => Some(*provider_idx),
+        _ => None,
+    });
+    let first = entries
+        .iter()
+        .filter_map(|e| match e {
+            TimelineEntry::FsOp { id, .. } => Some(id),
+            _ => None,
+        })
+        .min_by_key(|id| id.last());
+    if let Some(id) = first {
+        r.current_id = id.clone();
+    }
+    if let Some(idx) = provider_idx {
+        spawn_provider_op(r, idx, entry, is_undo);
+    }
+}
+
+/// Do what `entry` says backwards or forwards, all of a visual step as one action.
+async fn run_provider_op(
+    p: &mut dyn sicompass_sdk::Provider,
+    entry: &TimelineEntry,
+    is_undo: bool,
+    error: &mut String,
+) {
+    let TimelineEntry::Visual { entries, .. } = entry else {
+        if is_undo {
+            p.undo(entry, error).await;
+        } else {
+            p.redo(entry, error).await;
+        }
+        return;
+    };
+    if let Err(why) = p.visual_begin() {
+        *error = why;
+        return;
+    }
+    let mut failed: Vec<crate::visual::Failure> = Vec::new();
+    for i in 0..entries.len() {
+        let e = &entries[if is_undo { entries.len() - 1 - i } else { i }];
+        let mut why = String::new();
+        let mut name = String::new();
+        if let TimelineEntry::FsOp {
+            op: sicompass_sdk::timeline::FsOpKind::Rename,
+            before: Some(before),
+            after: Some(after),
+            ..
+        } = e
+        {
+            let (from, to) = if is_undo {
+                (after, before)
+            } else {
+                (before, after)
+            };
+            if !p.commit_edit(&elem_key_str(from), &elem_key_str(to)) {
+                name = crate::visual::shown_name(from);
+                why = p.take_error().unwrap_or_default();
+                failed.push((name.clone(), why.clone()));
+            }
+        } else if is_undo {
+            p.undo(e, &mut why).await;
+        } else {
+            p.redo(e, &mut why).await;
+        }
+        if name.is_empty() && !why.is_empty() {
+            failed.push((name, why));
+        }
+    }
+    match p.visual_end() {
+        Err(why) => *error = why,
+        Ok(()) => {
+            *error = crate::visual::failure_message(&failed, entries.len()).unwrap_or_default()
         }
     }
 }
@@ -1195,11 +1309,7 @@ fn spawn_provider_op(
         let entry = entry.clone();
         let mut error = String::new();
         if let Some(p) = r.providers.get_mut(provider_idx) {
-            if is_undo {
-                sicompass_sdk::block_on(p.undo(&entry, &mut error));
-            } else {
-                sicompass_sdk::block_on(p.redo(&entry, &mut error));
-            }
+            sicompass_sdk::block_on(run_provider_op(p.as_mut(), &entry, is_undo, &mut error));
         }
         if !error.is_empty() {
             r.error_message = error;
@@ -1223,11 +1333,7 @@ fn spawn_provider_op(
     let entry = entry.clone();
     provider_runtime().spawn(async move {
         let mut error = String::new();
-        if is_undo {
-            taken.undo(&entry, &mut error).await;
-        } else {
-            taken.redo(&entry, &mut error).await;
-        }
+        run_provider_op(taken.as_mut(), &entry, is_undo, &mut error).await;
         // A send failure means the app is shutting down; dropping the provider
         // here is then the correct outcome.
         let _ = tx.send((taken, error));
@@ -1417,10 +1523,16 @@ fn rekey_obj_at(ffon: &mut Vec<FfonElement>, parent_id: &IdArray, idx: usize, ne
 /// Records `Structural::Insert`, so ctrl-Z removes what was pasted rather than
 /// restoring something the user never lost. Returns `false` when the clipboard
 /// is empty, so the caller can fall through.
-pub fn paste_structural_element(r: &mut AppRenderer) -> bool {
-    let Some(elem) = r.clipboard.clone() else {
-        return false;
-    };
+pub fn paste_structural_elements(r: &mut AppRenderer) -> bool {
+    let rows = crate::buffers::copied_rows(r);
+    let any = !rows.is_empty();
+    for elem in rows {
+        paste_structural_element(r, elem);
+    }
+    any
+}
+
+fn paste_structural_element(r: &mut AppRenderer, elem: FfonElement) {
     let mut id = r.current_id.clone();
     let len = sicompass_sdk::ffon::get_ffon_at_id(&r.ffon, &id)
         .map(|a| a.len())
@@ -1439,7 +1551,6 @@ pub fn paste_structural_element(r: &mut AppRenderer) -> bool {
             payload: StructuralPayload::Inserted(elem),
         },
     );
-    true
 }
 
 fn insert_element_at_id(r: &mut AppRenderer, id: &IdArray, elem: FfonElement) {

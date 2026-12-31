@@ -41,19 +41,56 @@ pub struct Buffer {
     pub origin: Option<String>,
     #[serde(default)]
     pub cut: bool,
+    /// Several rows or files taken at once, one buffer each. This one then has the text of
+    /// all of them, and neither an element nor a file of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Buffer>,
 }
 
 impl Buffer {
     /// Whether a new cut or copy took the same thing, so the older one goes.
     fn same_as(&self, other: &Buffer) -> bool {
-        self.text == other.text && self.element == other.element && self.file == other.file
+        self.text == other.text
+            && self.element == other.element
+            && self.file == other.file
+            && self.parts.len() == other.parts.len()
+            && self
+                .parts
+                .iter()
+                .zip(&other.parts)
+                .all(|(a, b)| a.same_as(b))
+    }
+
+    /// It, or the ones it is made of.
+    fn each(&self) -> &[Buffer] {
+        if self.parts.is_empty() {
+            std::slice::from_ref(self)
+        } else {
+            &self.parts
+        }
+    }
+
+    fn files(&self) -> Vec<String> {
+        self.each().iter().filter_map(|b| b.file.clone()).collect()
+    }
+
+    fn elements(&self) -> Vec<FfonElement> {
+        self.each()
+            .iter()
+            .filter_map(|b| b.element.clone())
+            .collect()
     }
 
     /// The row in the list: a button with everything there is to read, so a search finds
     /// any word in it.
     pub fn label(&self) -> String {
-        let shown = self.origin.as_deref().unwrap_or(&self.text);
-        let mut label = format!("-b {}", shown.replace("\r\n", "\n"));
+        let mut label = if self.parts.is_empty() {
+            let shown = self.origin.as_deref().unwrap_or(&self.text);
+            format!("-b {}", shown.replace("\r\n", "\n"))
+        } else {
+            let names: Vec<String> = self.parts.iter().map(|b| b.text.clone()).collect();
+            format!("-b {}", crate::visual::rows_text(&names))
+        };
         if self.cut {
             label.push(' ');
             label.push_str(&crate::handlers::localized("buffers-cut", "(cut)"));
@@ -104,6 +141,7 @@ pub fn record_text(r: &mut AppRenderer, text: &str, cut: bool) {
             file: None,
             origin: None,
             cut,
+            parts: Vec::new(),
         },
     );
 }
@@ -134,6 +172,7 @@ pub fn record_row(r: &mut AppRenderer, elem: &FfonElement, cut: bool) {
             file: None,
             origin: None,
             cut,
+            parts: Vec::new(),
         },
     );
 }
@@ -148,8 +187,150 @@ pub fn record_file(r: &mut AppRenderer, name: &str, origin: &str, file: &str, cu
             file: Some(file.to_owned()),
             origin: Some(origin.to_owned()),
             cut,
+            parts: Vec::new(),
         },
     );
+}
+
+// ---------------------------------------------------------------------------
+// What Ctrl+V pastes in a list
+// ---------------------------------------------------------------------------
+
+/// The rows Ctrl+V pastes in a list, in order.
+pub(crate) fn copied_rows(r: &AppRenderer) -> Vec<FfonElement> {
+    r.clipboard
+        .iter()
+        .chain(&r.clipboard_more)
+        .cloned()
+        .collect()
+}
+
+/// The files Ctrl+V pastes in a folder, in order.
+pub(crate) fn copied_files(r: &AppRenderer) -> Vec<String> {
+    if r.file_clipboard_path.is_empty() {
+        return Vec::new();
+    }
+    std::iter::once(&r.file_clipboard_path)
+        .chain(&r.file_clipboard_more)
+        .cloned()
+        .collect()
+}
+
+pub(crate) fn set_copied_rows(r: &mut AppRenderer, rows: Vec<FfonElement>) {
+    let mut rows = rows.into_iter();
+    r.clipboard = rows.next();
+    r.clipboard_more = rows.collect();
+}
+
+pub(crate) fn set_copied_files(r: &mut AppRenderer, files: Vec<String>, cut: bool) {
+    let mut files = files.into_iter();
+    r.file_clipboard_path = files.next().unwrap_or_default();
+    r.file_clipboard_is_cut = cut && !r.file_clipboard_path.is_empty();
+    r.file_clipboard_more = files.collect();
+}
+
+/// Rows cut or copied together: what Ctrl+V pastes, and one buffer.
+pub(crate) fn take_rows(r: &mut AppRenderer, rows: Vec<FfonElement>, cut: bool) {
+    if let [one] = rows.as_slice() {
+        record_row(r, one, cut);
+    } else if !rows.iter().any(holds_password) {
+        let parts = rows
+            .iter()
+            .map(|e| Buffer {
+                text: crate::handlers::copy_display_text(crate::visual::raw(e)),
+                element: Some(e.clone()),
+                file: None,
+                origin: None,
+                cut,
+                parts: Vec::new(),
+            })
+            .collect();
+        record_parts(r, parts, cut);
+    }
+    set_copied_rows(r, rows);
+}
+
+/// Files copied together: what Ctrl+V pastes, and one buffer.
+pub(crate) fn copy_files(r: &mut AppRenderer, files: &[String]) {
+    take_files(r, files, files, false);
+}
+
+/// Files cut together, which are on their way to `kept`.
+pub(crate) fn cut_files_to(r: &mut AppRenderer, files: &[String], kept: &[String]) {
+    take_files(r, files, kept, true);
+}
+
+fn take_files(r: &mut AppRenderer, origins: &[String], files: &[String], cut: bool) {
+    set_copied_files(r, files.to_vec(), cut);
+    let mut parts: Vec<Buffer> = origins
+        .iter()
+        .zip(files)
+        .map(|(origin, file)| Buffer {
+            text: Path::new(origin)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            element: None,
+            file: Some(file.clone()),
+            origin: Some(origin.clone()),
+            cut,
+            parts: Vec::new(),
+        })
+        .collect();
+    if parts.len() == 1 {
+        record(r, parts.remove(0));
+    } else {
+        record_parts(r, parts, cut);
+    }
+}
+
+fn record_parts(r: &mut AppRenderer, parts: Vec<Buffer>, cut: bool) {
+    let lines: Vec<&str> = parts.iter().map(|b| b.text.as_str()).collect();
+    record(
+        r,
+        Buffer {
+            text: lines.join("\n"),
+            element: None,
+            file: None,
+            origin: None,
+            cut,
+            parts,
+        },
+    );
+}
+
+/// These files were not cut after all: they are not there to paste.
+pub(crate) fn forget_files(r: &mut AppRenderer, files: &[String]) {
+    if files.is_empty() {
+        return;
+    }
+    let mut now = copied_files(r);
+    now.retain(|f| !files.contains(f));
+    let cut = r.file_clipboard_is_cut;
+    set_copied_files(r, now, cut);
+    let gone = |b: &Buffer| b.file.as_ref().is_some_and(|f| files.contains(f));
+    let mut changed = false;
+    r.buffers.list.retain_mut(|b| {
+        if gone(b) {
+            changed = true;
+            return false;
+        }
+        if !b.parts.iter().any(gone) {
+            return true;
+        }
+        changed = true;
+        b.parts.retain(|part| !gone(part));
+        if b.parts.len() == 1 {
+            *b = b.parts.remove(0);
+            return true;
+        }
+        let lines: Vec<&str> = b.parts.iter().map(|part| part.text.as_str()).collect();
+        b.text = lines.join("\n");
+        !b.parts.is_empty()
+    });
+    if changed {
+        save(r);
+    }
 }
 
 fn record(r: &mut AppRenderer, buffer: Buffer) {
@@ -173,12 +354,13 @@ pub fn remove(r: &mut AppRenderer, idx: usize) {
         return;
     }
     let old = r.buffers.list.remove(idx);
-    if old.element.is_some() && r.clipboard == old.element {
-        r.clipboard = None;
+    let rows = old.elements();
+    if !rows.is_empty() && copied_rows(r) == rows {
+        set_copied_rows(r, Vec::new());
     }
-    if old.file.as_deref() == Some(r.file_clipboard_path.as_str()) {
-        r.file_clipboard_path.clear();
-        r.file_clipboard_is_cut = false;
+    let files = old.files();
+    if !files.is_empty() && copied_files(r) == files {
+        set_copied_files(r, Vec::new(), false);
     }
     discard(r, &old);
     save(r);
@@ -201,9 +383,8 @@ pub fn make_current(r: &mut AppRenderer, idx: usize) -> Option<Buffer> {
         Some(FfonElement::Obj(o)) => crate::handlers::put_row_on_clipboard(r, &o.key),
         None => crate::handlers::sdl_set_clipboard(&buffer.text),
     }
-    r.clipboard = buffer.element.clone();
-    r.file_clipboard_path = buffer.file.clone().unwrap_or_default();
-    r.file_clipboard_is_cut = buffer.file.is_some() && buffer.cut;
+    set_copied_rows(r, buffer.elements());
+    set_copied_files(r, buffer.files(), buffer.cut);
     Some(buffer)
 }
 
@@ -297,12 +478,13 @@ pub fn new_cut_folder(r: &AppRenderer) -> Option<PathBuf> {
 /// The copy of a cut file goes with its buffer. The original is in the system's trash.
 /// Only ever a folder of [`new_cut_folder`], whatever the saved list says.
 fn discard(r: &mut AppRenderer, old: &Buffer) {
-    let Some(file) = old.file.as_deref().filter(|_| old.cut) else {
+    let files = old.files();
+    // Files cut together are in one folder.
+    let Some(file) = files.first().filter(|_| old.cut) else {
         return;
     };
-    if r.file_clipboard_path == file {
-        r.file_clipboard_path.clear();
-        r.file_clipboard_is_cut = false;
+    if copied_files(r) == files {
+        set_copied_files(r, Vec::new(), false);
     }
     if let Some(dir) = Path::new(file).parent()
         && dir.parent() == Some(cut_files(r).as_path())

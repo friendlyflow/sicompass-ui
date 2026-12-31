@@ -347,6 +347,7 @@ fn overlay(r: &AppRenderer) -> bool {
             | Coordinate::ConfirmCloseTab
             | Coordinate::TabSwitcher
             | Coordinate::Paste
+            | Coordinate::VisualList
     )
 }
 

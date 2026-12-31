@@ -1144,7 +1144,7 @@ pub(crate) fn push_provider_entries_if_present(renderer: &mut AppRenderer, provi
     let _ = drain_provider_entries(renderer, provider_idx, None);
 }
 
-fn patch_provider_entry(
+pub(crate) fn patch_provider_entry(
     entry: sicompass_sdk::timeline::TimelineEntry,
     target_provider_idx: usize,
     target_id: &sicompass_sdk::ffon::IdArray,

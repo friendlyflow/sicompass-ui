@@ -479,10 +479,11 @@ fn list_prefix_to_word(prefix: &str) -> Option<std::borrow::Cow<'_, str>> {
     if !known {
         return None;
     }
-    Some(match prefix.strip_prefix('+') {
-        Some("") => "ra".into(),
-        Some(letters) => format!("ra {letters}").into(),
-        None => prefix[1..].into(),
+    let letters = crate::list::letters_shown(prefix);
+    Some(match prefix.starts_with('+') {
+        true if letters.is_empty() => "ra".into(),
+        true => format!("ra {letters}").into(),
+        false => letters,
     })
 }
 
@@ -680,6 +681,7 @@ fn focused_row_counts(
         Coordinate::General
             | Coordinate::InElement
             | Coordinate::SimpleSearch
+            | Coordinate::VisualList
             | Coordinate::ExtendedSearch
     );
     if !from_tree {

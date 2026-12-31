@@ -28,6 +28,8 @@ use sicompass_sdk::tags;
 
 const GENERAL: &[Coordinate] = &[Coordinate::General];
 
+const VISUAL_LIST: &[Coordinate] = &[Coordinate::VisualList];
+
 const INSERT: &[Coordinate] = &[Coordinate::Insert, Coordinate::Normal, Coordinate::Visual];
 
 const SEARCH: &[Coordinate] = &[Coordinate::SimpleSearch, Coordinate::ExtendedSearch];
@@ -45,6 +47,7 @@ const TEXT: &[Coordinate] = &[
 // Modes where Up/Down navigate the list (not text cursor movement)
 const NAV_UP_DOWN: &[Coordinate] = &[
     Coordinate::General,
+    Coordinate::VisualList,
     Coordinate::SimpleSearch,
     Coordinate::ExtendedSearch,
     Coordinate::Command,
@@ -63,6 +66,7 @@ const NAV_UP_DOWN: &[Coordinate] = &[
 // search, which has only its matches, nor a dashboard, which gets its keys itself.
 const PAGE_MODES: &[Coordinate] = &[
     Coordinate::General,
+    Coordinate::VisualList,
     Coordinate::Insert,
     Coordinate::InElement,
     Coordinate::Normal,
@@ -85,6 +89,7 @@ const PAGE_MODES: &[Coordinate] = &[
 // text event, so they never collide with type-to-filter or text editing.
 const ALL_MODES: &[Coordinate] = &[
     Coordinate::General,
+    Coordinate::VisualList,
     Coordinate::Insert,
     Coordinate::InElement,
     Coordinate::Normal,
@@ -110,6 +115,7 @@ const ALL_MODES: &[Coordinate] = &[
 // to (General, or its dashboard).
 const TAB_MODES: &[Coordinate] = &[
     Coordinate::General,
+    Coordinate::VisualList,
     Coordinate::Insert,
     Coordinate::Normal,
     Coordinate::Visual,
@@ -129,6 +135,7 @@ const TAB_MODES: &[Coordinate] = &[
 // taps keep walking it.
 const TAB_CYCLE_MODES: &[Coordinate] = &[
     Coordinate::General,
+    Coordinate::VisualList,
     Coordinate::Insert,
     Coordinate::Normal,
     Coordinate::Visual,
@@ -148,6 +155,7 @@ const TAB_CYCLE_MODES: &[Coordinate] = &[
 // Modes where Undo/Redo are active
 const UNDO_MODES_ALL: &[Coordinate] = &[
     Coordinate::General,
+    Coordinate::VisualList,
     Coordinate::SimpleSearch,
     Coordinate::ExtendedSearch,
     Coordinate::Insert,
@@ -208,6 +216,26 @@ fn choosing(r: &AppRenderer) -> bool {
 
 fn not_choosing(r: &AppRenderer) -> bool {
     !choosing(r)
+}
+
+/// `v`, where the program has visual mode.
+fn can_open_visual(r: &AppRenderer) -> bool {
+    app_keys(r) && crate::visual::offered(r)
+}
+
+/// Not while the checked rows of visual mode are edited together: one text is typed for
+/// all of them, so nothing opens over it.
+fn not_editing_together(r: &AppRenderer) -> bool {
+    !crate::visual::editing(r)
+}
+
+fn can_open_buffers(r: &AppRenderer) -> bool {
+    crate::buffers::available(r) && not_editing_together(r)
+}
+
+/// Visual mode's checks are for one list, so its search stays in it.
+fn can_search_below(r: &AppRenderer) -> bool {
+    not_choosing(r) && (r.visual.is_none() || r.coordinate == Coordinate::Insert)
 }
 
 /// Nothing was done yet in the tab goto mode opened, so there is nothing to undo.
@@ -568,9 +596,9 @@ fn avail_file_delete(r: &AppRenderer) -> bool {
     not_at_root(r) && (is_filebrowser(r) || is_editor(r))
 }
 
-/// File clipboard (Ctrl+X/V) in General — only for filebrowser.
+/// Ctrl+X/V in General on files, and on the rows of a program with visual mode.
 fn avail_file_clipboard(r: &AppRenderer) -> bool {
-    not_at_root(r) && is_filebrowser(r)
+    not_at_root(r) && (is_filebrowser(r) || crate::visual::offered(r))
 }
 
 /// Ctrl+C copy target — any focused FFON element exists (root list included).
@@ -910,6 +938,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         shift: false,
         modes: &[
             Coordinate::General,
+            Coordinate::VisualList,
             Coordinate::Insert,
             Coordinate::Normal,
             Coordinate::Visual,
@@ -938,6 +967,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         shift: false,
         modes: &[
             Coordinate::General,
+            Coordinate::VisualList,
             Coordinate::Insert,
             Coordinate::Normal,
             Coordinate::Visual,
@@ -1297,6 +1327,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         shift: false,
         modes: &[
             Coordinate::General,
+            Coordinate::VisualList,
             Coordinate::Insert,
             Coordinate::Normal,
             Coordinate::Visual,
@@ -1319,6 +1350,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         shift: false,
         modes: &[
             Coordinate::General,
+            Coordinate::VisualList,
             Coordinate::Insert,
             Coordinate::Normal,
             Coordinate::Visual,
@@ -1345,6 +1377,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         shift: false,
         modes: &[
             Coordinate::General,
+            Coordinate::VisualList,
             Coordinate::Insert,
             Coordinate::Normal,
             Coordinate::Visual,
@@ -1367,6 +1400,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         shift: false,
         modes: &[
             Coordinate::General,
+            Coordinate::VisualList,
             Coordinate::Insert,
             Coordinate::Normal,
             Coordinate::Visual,
@@ -1456,6 +1490,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         shift: false,
         modes: &[
             Coordinate::General,
+            Coordinate::VisualList,
             Coordinate::InElement,
             Coordinate::Scroll,
             Coordinate::Manual,
@@ -1476,6 +1511,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         shift: false,
         modes: &[
             Coordinate::General,
+            Coordinate::VisualList,
             Coordinate::InElement,
             Coordinate::Scroll,
             Coordinate::Manual,
@@ -1547,7 +1583,11 @@ pub static SHORTCUTS: &[Shortcut] = &[
         key2: None,
         ctrl: false,
         shift: false,
-        modes: &[Coordinate::General, Coordinate::Manual],
+        modes: &[
+            Coordinate::General,
+            Coordinate::Manual,
+            Coordinate::VisualList,
+        ],
         label: "F      Search",
         is_available: always,
         handle: handlers::handle_tab,
@@ -1596,7 +1636,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         shift: true,
         modes: &[Coordinate::Insert],
         label: "Ctrl+:  Command",
-        is_available: always,
+        is_available: not_editing_together,
         handle: handlers::handle_ctrl_colon_insert,
     },
     Shortcut {
@@ -1606,7 +1646,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         shift: false,
         modes: &[Coordinate::Insert],
         label: "Ctrl+:  Command",
-        is_available: always,
+        is_available: not_editing_together,
         handle: handlers::handle_ctrl_colon_insert,
     },
     // ---- Words (Ctrl+Left/Right, Ctrl+Backspace/Delete) --------------------
@@ -2322,6 +2362,17 @@ pub static SHORTCUTS: &[Shortcut] = &[
         is_available: avail_structural_edit,
         handle: handlers::handle_ctrl_shift_a_insert,
     },
+    // The search of visual mode: the rows it shows, as in the mode itself.
+    Shortcut {
+        key: Keycode::A,
+        key2: None,
+        ctrl: true,
+        shift: false,
+        modes: &[Coordinate::SimpleSearch],
+        label: "Ctrl+A Select all",
+        is_available: |r| r.visual.is_some(),
+        handle: crate::visual::toggle_all,
+    },
     // Search/Insert/Command: Ctrl+A → select all
     Shortcut {
         key: Keycode::A,
@@ -2387,6 +2438,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         modes: &[
             Coordinate::General,
             Coordinate::InElement,
+            Coordinate::VisualList,
             Coordinate::Manual,
         ],
         label: "M      Meta",
@@ -2404,6 +2456,127 @@ pub static SHORTCUTS: &[Shortcut] = &[
         label: "Z      Timeline",
         is_available: app_keys,
         handle: handlers::handle_z,
+    },
+    // ---- v (visual mode: act on several rows at once) ----------------------
+    Shortcut {
+        key: Keycode::V,
+        key2: None,
+        ctrl: false,
+        shift: false,
+        modes: GENERAL,
+        label: "v      Visual mode",
+        is_available: can_open_visual,
+        handle: crate::visual::open,
+    },
+    Shortcut {
+        key: Keycode::Return,
+        key2: Some(Keycode::KpEnter),
+        ctrl: false,
+        shift: false,
+        modes: VISUAL_LIST,
+        label: "Enter  Toggle",
+        is_available: always,
+        handle: crate::visual::toggle,
+    },
+    Shortcut {
+        key: Keycode::Up,
+        key2: None,
+        ctrl: false,
+        shift: true,
+        modes: VISUAL_LIST,
+        label: "Shift+Up Select up",
+        is_available: always,
+        handle: |r| crate::visual::extend_range(r, false),
+    },
+    Shortcut {
+        key: Keycode::Down,
+        key2: None,
+        ctrl: false,
+        shift: true,
+        modes: VISUAL_LIST,
+        label: "Shift+Down Select dn",
+        is_available: always,
+        handle: |r| crate::visual::extend_range(r, true),
+    },
+    Shortcut {
+        key: Keycode::A,
+        key2: None,
+        ctrl: true,
+        shift: false,
+        modes: VISUAL_LIST,
+        label: "Ctrl+A Select all",
+        is_available: always,
+        handle: crate::visual::toggle_all,
+    },
+    Shortcut {
+        key: Keycode::I,
+        key2: None,
+        ctrl: false,
+        shift: false,
+        modes: VISUAL_LIST,
+        label: "I      Edit",
+        is_available: always,
+        handle: |r| crate::visual::edit(r, false),
+    },
+    Shortcut {
+        key: Keycode::A,
+        key2: None,
+        ctrl: false,
+        shift: false,
+        modes: VISUAL_LIST,
+        label: "A      Append",
+        is_available: always,
+        handle: |r| crate::visual::edit(r, true),
+    },
+    Shortcut {
+        key: Keycode::Delete,
+        key2: None,
+        ctrl: false,
+        shift: false,
+        modes: VISUAL_LIST,
+        label: "Del    Delete",
+        is_available: always,
+        handle: handlers::handle_file_delete,
+    },
+    Shortcut {
+        key: Keycode::D,
+        key2: None,
+        ctrl: true,
+        shift: false,
+        modes: VISUAL_LIST,
+        label: "Ctrl+D Delete",
+        is_available: always,
+        handle: handlers::handle_file_delete,
+    },
+    Shortcut {
+        key: Keycode::X,
+        key2: None,
+        ctrl: true,
+        shift: false,
+        modes: VISUAL_LIST,
+        label: "Ctrl+X Cut",
+        is_available: always,
+        handle: handlers::handle_ctrl_x,
+    },
+    Shortcut {
+        key: Keycode::C,
+        key2: None,
+        ctrl: true,
+        shift: false,
+        modes: VISUAL_LIST,
+        label: "Ctrl+C Copy",
+        is_available: always,
+        handle: handlers::handle_ctrl_c,
+    },
+    Shortcut {
+        key: Keycode::V,
+        key2: None,
+        ctrl: true,
+        shift: false,
+        modes: VISUAL_LIST,
+        label: "Ctrl+V Paste",
+        is_available: always,
+        handle: handlers::handle_ctrl_v,
     },
     // ---- b (toggle bookmark) ---------------------------------------------
     // General mode only, and only for a provider advertising the command (the
@@ -2722,7 +2895,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         shift: true,
         modes: &[Coordinate::General, Coordinate::Insert],
         label: "Ctrl+Shift+V Paste mode",
-        is_available: crate::buffers::available,
+        is_available: can_open_buffers,
         handle: handlers::handle_ctrl_shift_v,
     },
     // ---- Ctrl+F (extended search) ----------------------------------------
@@ -2745,7 +2918,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
             Coordinate::Manual,
         ],
         label: "Ctrl+F Extended search",
-        is_available: not_choosing,
+        is_available: can_search_below,
         handle: handlers::handle_ctrl_f,
     },
     // ---- Ctrl+Z / Ctrl+Shift+Z (undo / redo) ----------------------------

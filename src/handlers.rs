@@ -55,6 +55,7 @@ pub fn handle_up(r: &mut AppRenderer) {
         return;
     }
     match r.coordinate.base() {
+        Coordinate::VisualList => crate::visual::go(r, r.list_index.saturating_sub(1)),
         Coordinate::ScrollSearch => {
             if r.scroll_search_match_count > 0 {
                 if r.scroll_search_current_match > 0 {
@@ -113,6 +114,7 @@ pub fn handle_down(r: &mut AppRenderer) {
         return;
     }
     match r.coordinate.base() {
+        Coordinate::VisualList => crate::visual::go(r, r.list_index + 1),
         Coordinate::ScrollSearch => {
             if r.scroll_search_match_count > 0 {
                 if r.scroll_search_current_match < r.scroll_search_match_count - 1 {
@@ -1209,6 +1211,15 @@ fn page(r: &mut AppRenderer, down: bool) {
         }
         Coordinate::Insert | Coordinate::Normal | Coordinate::Visual => page_caret(r, down),
         Coordinate::InElement => crate::in_element::page(r, down),
+        Coordinate::VisualList => {
+            let len = r.active_list_len();
+            if len > 0 {
+                let to = page_list(r, r.list_index.min(len - 1), len, down);
+                let view = (r.scroll_offset_exact, r.scroll_offset);
+                crate::visual::go(r, to);
+                (r.scroll_offset_exact, r.scroll_offset) = view;
+            }
+        }
         // The open dialog lists a filtered subset, so page by list position.
         Coordinate::General if open_flow_list_nav(r) => {
             r.error_message.clear();
@@ -1270,7 +1281,7 @@ fn page(r: &mut AppRenderer, down: bool) {
 /// row the next frame would draw first. Before a frame has drawn this list, each
 /// row is as many lines tall as `cached_line_counts` says (one when it says
 /// nothing), in the window less its header.
-fn page_list(r: &mut AppRenderer, cursor: usize, len: usize, down: bool) -> usize {
+pub(crate) fn page_list(r: &mut AppRenderer, cursor: usize, len: usize, down: bool) -> usize {
     let (heights, viewport_h) =
         if r.cached_row_heights.len() == len && r.cached_list_viewport_h > 0.0 {
             (r.cached_row_heights.clone(), r.cached_list_viewport_h)
@@ -1304,7 +1315,7 @@ fn page_list(r: &mut AppRenderer, cursor: usize, len: usize, down: bool) -> usiz
 
 /// The text of the row the cursor is on, to tell afterwards whether a key moved
 /// the screen reader's focus.
-fn focused_label(r: &AppRenderer) -> Option<String> {
+pub(crate) fn focused_label(r: &AppRenderer) -> Option<String> {
     r.current_list_item().map(|item| item.label.clone())
 }
 
@@ -1313,7 +1324,7 @@ fn focused_label(r: &AppRenderer) -> Option<String> {
 /// other text is already spoken, by the focus moving to a fresh node
 /// (`ElementIds::for_row` in `accesskit_sdl.rs`), and saying it here as well
 /// would say it twice.
-fn speak_if_unchanged(r: &mut AppRenderer, before: Option<String>) {
+pub(crate) fn speak_if_unchanged(r: &mut AppRenderer, before: Option<String>) {
     if focused_label(r) == before {
         r.speak_current_element();
     }
@@ -1408,6 +1419,7 @@ pub fn handle_ctrl_end(r: &mut AppRenderer) {
 fn whole_end(r: &mut AppRenderer, last: bool) {
     match r.coordinate.base() {
         Coordinate::InElement => crate::in_element::go_to_end(r, last),
+        Coordinate::VisualList => visual_end(r, last),
         Coordinate::Insert | Coordinate::Normal | Coordinate::Visual | Coordinate::InputSearch => {
             whole_text_end(r, last, false)
         }
@@ -1430,6 +1442,17 @@ fn whole_end(r: &mut AppRenderer, last: bool) {
         | Coordinate::ConfirmCloseTab => list_end(r, last),
         _ => {}
     }
+}
+
+/// The first or last row in visual mode.
+fn visual_end(r: &mut AppRenderer, last: bool) {
+    let to = if last {
+        r.active_list_len().saturating_sub(1)
+    } else {
+        0
+    };
+    crate::visual::go(r, to);
+    r.scroll_offset = if last { -1 } else { 0 };
 }
 
 /// The first or last row of the list on screen, by position, so a filtered list
@@ -1601,6 +1624,7 @@ pub fn handle_enter_scroll(r: &mut AppRenderer) {
 pub fn handle_meta(r: &mut AppRenderer) {
     if !r.coordinate.is_general()
         && r.coordinate != Coordinate::InElement
+        && r.coordinate != Coordinate::VisualList
         && r.coordinate != Coordinate::Manual
     {
         return;
@@ -1664,7 +1688,7 @@ pub fn handle_tab(r: &mut AppRenderer) {
         }
         // Not Insert: there Tab indents (`handle_tab_insert`), and Ctrl+: is
         // what searches the list from a field (`handle_ctrl_colon_insert`).
-        Coordinate::General | Coordinate::Manual => {
+        Coordinate::General | Coordinate::Manual | Coordinate::VisualList => {
             r.search_in_manual = r.coordinate == Coordinate::Manual;
             if r.search_in_manual {
                 r.manual_index = r.list_index;
@@ -3327,6 +3351,10 @@ pub fn handle_enter_search(r: &mut AppRenderer) {
         r.needs_redraw = true;
         return;
     }
+    if r.visual.is_some() {
+        crate::visual::enter_search(r);
+        return;
+    }
     if r.coordinate == Coordinate::ExtendedSearch {
         handle_enter_extended_search(r);
         return;
@@ -3791,6 +3819,10 @@ pub fn handle_enter_insert(r: &mut AppRenderer) {
     use sicompass_sdk::ffon::{FfonElement, get_ffon_at_id};
     use sicompass_sdk::tags;
 
+    if crate::visual::editing(r) {
+        crate::visual::commit_edit(r);
+        return;
+    }
     // Consume the per-keystroke insert session: the FFON is already in its
     // committed state (mutated during typing) and the typing TextChunks are
     // already in the timeline. Clearing here means the failure paths below
@@ -4737,6 +4769,14 @@ pub fn handle_escape(r: &mut AppRenderer) {
     // below and in `handle_enter`.
     let was_password = r.input_is_password;
     r.input_is_password = false;
+    if r.coordinate == Coordinate::Insert && crate::visual::editing(r) {
+        crate::visual::cancel_edit(r);
+        return;
+    }
+    if r.coordinate == Coordinate::VisualList {
+        crate::visual::leave(r);
+        return;
+    }
     // Terminal: Escape backs out of the shell view to the folder listing. The
     // shell itself keeps running, so `:` resumes the same session with its
     // scrollback intact. Only General mode — inside Insert, Escape still means
@@ -4929,6 +4969,10 @@ pub fn handle_escape(r: &mut AppRenderer) {
             } else {
                 r.current_id.last().unwrap_or(0)
             };
+            if r.coordinate == Coordinate::VisualList {
+                // A search can have narrowed it.
+                r.sync_list_index_from_current_id();
+            }
             r.scroll_offset = 0;
             r.caret.reset(sdl_ticks());
             r.needs_redraw = true;
@@ -5386,6 +5430,9 @@ pub fn provider_declared_structural_edit(r: &AppRenderer) -> bool {
 /// Calls `provider::delete_item` which invokes the provider's `delete_item` method
 /// (e.g. removes the file from disk) and refreshes the directory listing.
 pub fn handle_file_delete(r: &mut AppRenderer) {
+    if crate::visual::delete(r) {
+        return;
+    }
     let ok = crate::provider::delete_item(r);
     if ok {
         // If the directory is now empty, insert the `i` placeholder so the user
@@ -5568,8 +5615,7 @@ pub fn handle_file_copy(r: &mut AppRenderer) {
         return;
     }
     let path = format!("{current_path}/{name}");
-    r.file_clipboard_path = path.clone();
-    r.file_clipboard_is_cut = false;
+    crate::buffers::set_copied_files(r, vec![path.clone()], false);
     if r.current_id.depth() > 1 {
         crate::buffers::record_file(r, &name, &path, &path, false);
     } else {
@@ -5620,8 +5666,7 @@ pub fn handle_file_cut(r: &mut AppRenderer) {
         return;
     }
 
-    r.file_clipboard_path = format!("{cache_dir}/{name}");
-    r.file_clipboard_is_cut = true;
+    crate::buffers::set_copied_files(r, vec![format!("{cache_dir}/{name}")], true);
     let file = r.file_clipboard_path.clone();
     crate::buffers::record_file(r, &name, &format!("{current_path}/{name}"), &file, true);
 
@@ -5744,7 +5789,8 @@ pub fn handle_ctrl_i(r: &mut AppRenderer, history: crate::app_state::History) {
 ///
 /// Mirrors C `handleCtrlEnter`.
 pub fn handle_ctrl_enter(r: &mut AppRenderer) {
-    if matches!(r.coordinate, Coordinate::Insert) {
+    // The names or lines edited together in visual mode are one line each.
+    if matches!(r.coordinate, Coordinate::Insert) && !crate::visual::editing(r) {
         handle_input(r, "\n");
     }
 }
@@ -6081,10 +6127,23 @@ pub(crate) fn unescaped(raw: &str) -> String {
     tags::unescape(raw)
 }
 
+/// What a field shows of its row's `content`, to edit it.
+///
+/// Internal annotations (`<src=N>`, `<srcins=N>`) go, so the user edits clean text. In a
+/// list of markup the tags go too: a field is edited as the text it shows, and the
+/// provider puts its markup back round what comes back.
+pub(crate) fn field_value(r: &AppRenderer, content: &str) -> String {
+    if r.sheets.markup_here() {
+        sicompass_sdk::markup::field_text(content)
+    } else {
+        tags::strip_display(content)
+    }
+}
+
 /// Populate `input_buffer`, `input_prefix`, `input_suffix` from the current element.
 ///
 /// Called by `handle_i` and `handle_a` before entering insert mode.
-fn populate_input_buffer(r: &mut AppRenderer) {
+pub(crate) fn populate_input_buffer(r: &mut AppRenderer) {
     // The previous edit's bytes are still in here, and it may have been a
     // password field.
     wipe_input_buffer(r);
@@ -6128,14 +6187,7 @@ fn populate_input_buffer(r: &mut AppRenderer) {
 
     if let Some(content) = extracted {
         r.input_is_password = is_password;
-        // Strip internal annotations (<src=N>, <srcins=N>) so the user edits clean text.
-        // In a list of markup the tags go too: a field is edited as the text it shows,
-        // and the provider puts its markup back round what comes back.
-        r.input_buffer = if r.sheets.markup_here() {
-            sicompass_sdk::markup::field_text(&content)
-        } else {
-            tags::strip_display(&content)
-        };
+        r.input_buffer = field_value(r, &content);
 
         // Extract prefix (text before the opening tag) and suffix (text after closing tag)
         if let Some(open_pos) = element_key.find(open_tag) {
@@ -6207,6 +6259,10 @@ pub(crate) fn apply_insert_session_chunk(r: &mut AppRenderer) {
     use sicompass_sdk::ffon::FfonElement;
     use sicompass_sdk::timeline::TimelineEntry;
 
+    if crate::visual::editing(r) {
+        crate::visual::edited(r);
+        return;
+    }
     let session_id = match r.insert_session.as_ref() {
         Some(s) => s.original_id.clone(),
         None => return,
@@ -6393,6 +6449,10 @@ fn delete_selection(r: &mut AppRenderer) {
         active_text_buf_mut(r).replace_range(start..end, "");
         r.cursor_position = start;
         r.selection_anchor = None;
+        if r.coordinate == Coordinate::Insert && crate::visual::editing(r) {
+            // What is typed over it is a change of its own, so each is seen as it was.
+            crate::visual::edited(r);
+        }
     }
 }
 
@@ -6475,6 +6535,7 @@ pub fn handle_select_all(r: &mut AppRenderer) {
     }
     r.selection_anchor = Some(0);
     r.cursor_position = len;
+    crate::visual::selected_to_a_side(r);
     r.caret.reset(sdl_ticks());
     r.needs_redraw = true;
 }
@@ -6621,6 +6682,7 @@ pub fn handle_home(r: &mut AppRenderer) {
         // The first target on the line the selected one is drawn on: the start
         // of a grid's row, whatever grid or row of targets it is.
         Coordinate::InElement => crate::in_element::go_to_line_end(r, false),
+        Coordinate::VisualList => visual_end(r, false),
         Coordinate::Scroll => {
             r.text_scroll_offset = 0;
             r.needs_redraw = true;
@@ -6667,6 +6729,7 @@ pub fn handle_home(r: &mut AppRenderer) {
             clear_selection(r);
             let buf = active_text_buf(r);
             r.cursor_position = find_line_start(buf, pos);
+            crate::visual::count_from(r, false);
             r.caret.reset(sdl_ticks());
             // Scroll search is read with the eyes, like scroll mode.
             if r.coordinate.base() != Coordinate::ScrollSearch {
@@ -6687,6 +6750,7 @@ pub fn handle_end(r: &mut AppRenderer) {
         | Coordinate::TabSwitcher
         | Coordinate::ConfirmCloseTab => list_end(r, true),
         Coordinate::InElement => crate::in_element::go_to_line_end(r, true),
+        Coordinate::VisualList => visual_end(r, true),
         Coordinate::Scroll => {
             let max_offset = (r.text_scroll_total_height - r.text_scroll_viewport_h).max(0);
             r.text_scroll_offset = max_offset;
@@ -6710,6 +6774,7 @@ pub fn handle_end(r: &mut AppRenderer) {
             clear_selection(r);
             let buf = active_text_buf(r);
             r.cursor_position = find_line_end(buf, pos).min(buf_len);
+            crate::visual::count_from(r, true);
             r.caret.reset(sdl_ticks());
             // Scroll search is read with the eyes, like scroll mode.
             if r.coordinate.base() != Coordinate::ScrollSearch {
@@ -6728,6 +6793,7 @@ pub fn handle_shift_home(r: &mut AppRenderer) {
     let pos = r.cursor_position.min(active_text_buf(r).len());
     let to = find_line_start(active_text_buf(r), pos);
     r.cursor_position = to;
+    crate::visual::selected_to_a_side(r);
     announce_passed(r, pos, to);
     r.caret.reset(sdl_ticks());
     r.needs_redraw = true;
@@ -6742,6 +6808,7 @@ pub fn handle_shift_end(r: &mut AppRenderer) {
     let pos = r.cursor_position.min(buf.len());
     let to = find_line_end(buf, pos).min(buf.len());
     r.cursor_position = to;
+    crate::visual::selected_to_a_side(r);
     announce_passed(r, pos, to);
     r.caret.reset(sdl_ticks());
     r.needs_redraw = true;
@@ -6903,6 +6970,11 @@ fn whole_text_end(r: &mut AppRenderer, end: bool, extend: bool) {
         clear_selection(r);
     }
     r.cursor_position = if end { len } else { 0 };
+    if extend {
+        crate::visual::selected_to_a_side(r);
+    } else {
+        crate::visual::count_from(r, end);
+    }
     r.caret.reset(sdl_ticks());
     if r.coordinate.base() != Coordinate::ScrollSearch {
         announce_caret_line(r);
@@ -7006,6 +7078,9 @@ fn move_vertically_insert(r: &mut AppRenderer, down: bool, extend: bool) {
     }
     let (new_pos, goal) = sicompass_sdk::input::vertical(&r.input_buffer, &lines, pos, goal, down);
     r.cursor_position = new_pos;
+    if !extend && new_pos == if down { r.input_buffer.len() } else { 0 } {
+        crate::visual::count_from(r, down);
+    }
     r.insert_goal = goal.map(|col| (new_pos, col));
     if extend {
         announce_passed(r, pos, new_pos);
@@ -7628,6 +7703,9 @@ pub fn handle_ctrl_x(r: &mut AppRenderer) {
         r.needs_redraw = true;
         return;
     }
+    if on_rows(r) && crate::visual::cut(r) {
+        return;
+    }
     // File browser: filesystem cut
     if r.coordinate.is_general() && active_provider_is_filebrowser(r) {
         handle_file_cut(r);
@@ -7637,7 +7715,8 @@ pub fn handle_ctrl_x(r: &mut AppRenderer) {
     if r.coordinate.is_general() && crate::provider::is_in_email_compose_body(r) {
         let idx = r.current_id.last().unwrap_or(0);
         if let Some(slice) = get_ffon_at_id(&r.ffon, &r.current_id) {
-            r.clipboard = slice.get(idx).cloned();
+            let row = slice.get(idx).cloned();
+            crate::buffers::set_copied_rows(r, row.into_iter().collect());
         }
         if let Some(elem) = r.clipboard.clone() {
             crate::buffers::record_row(r, &elem, true);
@@ -7651,7 +7730,8 @@ pub fn handle_ctrl_x(r: &mut AppRenderer) {
             && let Some(slice) = get_ffon_at_id(&r.ffon, &item.id)
             && let Some(idx) = item.id.last()
         {
-            r.clipboard = slice.get(idx).cloned();
+            let row = slice.get(idx).cloned();
+            crate::buffers::set_copied_rows(r, row.into_iter().collect());
             if let Some(elem) = r.clipboard.clone() {
                 crate::buffers::record_row(r, &elem, true);
             }
@@ -7659,6 +7739,11 @@ pub fn handle_ctrl_x(r: &mut AppRenderer) {
         crate::state::update_state(r, Task::Cut, History::None);
         r.needs_redraw = true;
     }
+}
+
+/// The keys act on rows here, not on text: general mode, and visual mode's checked ones.
+fn on_rows(r: &AppRenderer) -> bool {
+    r.coordinate.is_general() || r.coordinate == Coordinate::VisualList
 }
 
 /// The focused (highlighted) list element, resolved from `current_list_item`
@@ -7774,6 +7859,9 @@ pub fn handle_ctrl_c(r: &mut AppRenderer) {
         r.needs_redraw = true;
         return;
     }
+    if on_rows(r) && crate::visual::copy(r) {
+        return;
+    }
     if !r.coordinate.is_general() {
         return;
     }
@@ -7797,7 +7885,7 @@ pub fn handle_ctrl_c(r: &mut AppRenderer) {
     // internal clipboard (preserves structural paste).
     if let Some(elem) = focused {
         crate::buffers::record_row(r, &elem, false);
-        r.clipboard = Some(elem);
+        crate::buffers::set_copied_rows(r, vec![elem]);
     }
     r.needs_redraw = true;
 }
@@ -7847,6 +7935,9 @@ pub fn handle_ctrl_v(r: &mut AppRenderer) {
         insert_pasted_text(r, &text);
         return;
     }
+    if on_rows(r) && crate::visual::paste(r) {
+        return;
+    }
     // File browser: paste file from clipboard
     if r.coordinate.is_general() && active_provider_is_filebrowser(r) {
         handle_file_paste(r);
@@ -7854,11 +7945,13 @@ pub fn handle_ctrl_v(r: &mut AppRenderer) {
     }
     // Compose body: paste internal clipboard element via commit_edit
     if r.coordinate.is_general() && crate::provider::is_in_email_compose_body(r) {
-        let new_content = compose_body_text(r.clipboard.as_ref());
-        if new_content.is_empty() {
-            return;
+        let mut committed = false;
+        for row in crate::buffers::copied_rows(r) {
+            let new_content = compose_body_text(Some(&row));
+            if !new_content.is_empty() {
+                committed |= crate::provider::commit_edit(r, "", &new_content);
+            }
         }
-        let committed = crate::provider::commit_edit(r, "", &new_content);
         if committed {
             if !crate::provider::refresh_subtree_parent(r) {
                 crate::provider::refresh_current_directory(r);
@@ -7871,7 +7964,7 @@ pub fn handle_ctrl_v(r: &mut AppRenderer) {
     // Providers that own a tree: insert after the cursor rather than replacing
     // it. Must come before the generic `Task::Paste` below, which replaces.
     if r.coordinate.is_general() && provider_declared_structural_edit(r) {
-        if crate::state::paste_structural_element(r) {
+        if crate::state::paste_structural_elements(r) {
             crate::state::sync_provider_children(r, &r.current_id.clone());
             list::create_list_current_layer(r);
             r.needs_redraw = true;
@@ -7961,15 +8054,19 @@ pub fn handle_enter_buffers(r: &mut AppRenderer) {
         return;
     }
     close_buffers(r);
-    let Some(buffer) = crate::buffers::make_current(r, idx) else {
+    if crate::buffers::make_current(r, idx).is_none() {
         return;
-    };
-    let fits = if active_provider_is_filebrowser(r) {
-        buffer.file.is_some()
+    }
+    let fits = if let Some(can) = crate::visual::can_paste(r) {
+        can
+    } else if active_provider_is_filebrowser(r) {
+        !r.file_clipboard_path.is_empty()
     } else if crate::provider::is_in_email_compose_body(r) {
-        !compose_body_text(buffer.element.as_ref()).is_empty()
+        crate::buffers::copied_rows(r)
+            .iter()
+            .any(|row| !compose_body_text(Some(row)).is_empty())
     } else {
-        buffer.element.is_some()
+        r.clipboard.is_some()
     };
     let pasted =
         fits && crate::shortcuts::dispatch_table(r, sdl3::keyboard::Keycode::V, true, false);
@@ -8853,6 +8950,8 @@ pub fn handle_search_left(r: &mut AppRenderer) {
         }
         r.caret.reset(sdl_ticks());
         r.needs_redraw = true;
+    } else if r.visual.is_some() {
+        // The checks are for this list, so its search stays in it.
     } else {
         let path_before = if active_provider_is_filebrowser(r) {
             Some(crate::provider::current_path(r).to_owned())
@@ -8949,8 +9048,9 @@ pub fn handle_search_right(r: &mut AppRenderer) {
                 r.needs_redraw = true;
             }
         }
-    } else {
-        // SimpleSearch at cursor end — navigate into selected item.
+    } else if r.visual.is_none() {
+        // SimpleSearch at cursor end — navigate into selected item. In visual mode the
+        // search stays in the list the checks are for.
         descend_in_simple_search(r);
     }
 }
@@ -9633,6 +9733,9 @@ fn leave_goto(r: &mut AppRenderer) {
 /// trailing shared settings provider) is busy — e.g. a terminal running a
 /// foreground command or a full-screen interactive program.
 fn active_tab_busy(r: &AppRenderer) -> bool {
+    if crate::file_jobs::busy(r, r.active_tab) {
+        return true;
+    }
     let n = r.providers.len();
     if n <= 1 {
         return false;
@@ -9663,9 +9766,10 @@ fn tab_busy(r: &AppRenderer, idx: usize) -> bool {
     if idx == r.active_tab {
         return active_tab_busy(r);
     }
-    r.tabs
-        .get(idx)
-        .is_some_and(|t| t.providers.iter().any(|p| p.is_busy()))
+    crate::file_jobs::busy(r, idx)
+        || r.tabs
+            .get(idx)
+            .is_some_and(|t| t.providers.iter().any(|p| p.is_busy()))
 }
 
 /// Enter the modal close-tab confirmation (`Coordinate::ConfirmCloseTab`) for

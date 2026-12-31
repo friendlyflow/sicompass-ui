@@ -36,6 +36,7 @@ pub mod caret;
 pub mod checkmark;
 pub mod color;
 pub mod events;
+pub mod file_jobs;
 pub mod fonts;
 pub mod handlers;
 pub mod help_text;
@@ -62,6 +63,7 @@ pub mod text;
 pub mod typing_echo;
 pub mod unicode_search;
 pub mod video;
+pub mod visual;
 
 #[cfg(test)]
 mod buffers_tests;
@@ -77,6 +79,8 @@ mod launcher_mode_tests;
 mod pointer_tests;
 #[cfg(test)]
 mod single_page_tests;
+#[cfg(test)]
+mod visual_tests;
 
 pub use app_state::{AppConfig, AppRenderer, AppState, ManualText, SiError};
 pub use registry::{HostHooks, NoHooks, SettingsQueue, register_provider};

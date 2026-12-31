@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `v` in general mode opens visual mode, in a program that offers it: every row of the list gets a checkbox, and one action (edit, delete, cut, copy, paste) works on all checked rows, as one undo step. Enter checks a row, Shift+Up and Shift+Down check as you move, Ctrl+A checks all the rows shown, in the search too.
+- Files are copied, cut, deleted and restored in the background, with the progress in the header. Ctrl+Z on a running job stops it and puts everything back.
 - `g` in general mode opens goto mode: a new tab on the list of programs, to search and walk through with Right and Left. Enter puts the tab inside the row you are on, or on it when it has nothing inside, and Escape closes the tab again. The tab it was opened from, with a session running in it, stays as it is.
 - Two tabs that are both in the settings each keep their own place there.
 - Ctrl+Shift+V opens paste mode, which lists the last 32 things cut or copied, in general mode and in insert mode. Typing narrows them down, Enter pastes one the way Ctrl+V does, and Delete or Ctrl+D takes one out. Every row holds the whole text. Passwords never go in. An embedder that gives a folder (`HostHooks::buffers_dir`) has them back at the next start.

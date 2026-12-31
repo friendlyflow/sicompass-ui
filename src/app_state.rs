@@ -291,6 +291,10 @@ pub enum Coordinate {
     /// [`Coordinate::SimpleSearch`], see [`Coordinate::base`], but for those two keys
     /// (`handlers::handle_enter_goto`, `handlers::leave_goto`).
     Goto,
+    /// `v`: the current list with a checkbox on every row, and one action for all the
+    /// checked ones ([`crate::visual`]). Not [`Coordinate::Visual`], which is a text
+    /// field's mode of the same name.
+    VisualList,
     // ---- The colon-command family ----------------------------------------
     //
     // Two relabelled views of two base modes. They exist so each colon layer
@@ -350,7 +354,7 @@ impl Coordinate {
     /// Every variant. Exists so the locale-coverage test can assert that each
     /// mode resolves in all four bundles without a hand-maintained list that
     /// silently misses a new variant.
-    pub const ALL: [Coordinate; 21] = [
+    pub const ALL: [Coordinate; 22] = [
         Coordinate::General,
         Coordinate::Insert,
         Coordinate::InElement,
@@ -370,6 +374,7 @@ impl Coordinate {
         Coordinate::TabSwitcher,
         Coordinate::Paste,
         Coordinate::Goto,
+        Coordinate::VisualList,
         Coordinate::SessionFirstCommand,
         Coordinate::SecondCommand,
     ];
@@ -402,6 +407,7 @@ impl Coordinate {
             Coordinate::TabSwitcher => "tab switcher mode",
             Coordinate::Paste => "paste mode",
             Coordinate::Goto => "goto mode",
+            Coordinate::VisualList => "visual mode",
             Coordinate::SessionFirstCommand => "first command mode",
             Coordinate::SecondCommand => "second command mode",
         }
@@ -433,6 +439,7 @@ impl Coordinate {
             Coordinate::TabSwitcher => "mode-tab-switcher",
             Coordinate::Paste => "mode-paste",
             Coordinate::Goto => "mode-goto",
+            Coordinate::VisualList => "mode-visual",
             Coordinate::SessionFirstCommand => "mode-first-command",
             Coordinate::SecondCommand => "mode-second-command",
         };
@@ -699,6 +706,8 @@ pub struct Timeline {
     /// arrow key would silently extend the pre-undo Navigate entry instead
     /// of recording a new branch.
     pub coalesce_break: bool,
+    /// The files being copied and deleted for this tab, and what waits for them.
+    pub jobs: crate::file_jobs::Queue,
 }
 
 impl Timeline {
@@ -1008,6 +1017,16 @@ pub struct AppRenderer {
     pub clipboard: Option<FfonElement>,
     pub file_clipboard_path: String,
     pub file_clipboard_is_cut: bool,
+    /// The rows after the first when several were copied at once ([`crate::visual`]),
+    /// for `clipboard` and `file_clipboard_path`. Read them with
+    /// [`crate::buffers::copied_rows`] and [`crate::buffers::copied_files`].
+    pub clipboard_more: Vec<FfonElement>,
+    pub file_clipboard_more: Vec<String>,
+    /// Visual mode's checks. There while the mode is, its search, its meta mode and its
+    /// edit included.
+    pub visual: Option<crate::visual::VisualState>,
+    /// How far this tab's file job is, for the header.
+    pub job_message: String,
     /// The last things cut or copied, listed by Ctrl+Shift+V.
     pub buffers: crate::buffers::Buffers,
 
@@ -1474,6 +1493,10 @@ impl AppRenderer {
             clipboard: None,
             file_clipboard_path: String::new(),
             file_clipboard_is_cut: false,
+            clipboard_more: Vec::new(),
+            file_clipboard_more: Vec::new(),
+            visual: None,
+            job_message: String::new(),
             buffers: crate::buffers::Buffers::default(),
             needs_redraw: true,
             input_down: false,
@@ -2310,12 +2333,23 @@ impl AppRenderer {
     }
 
     /// What the header shows after its title: the error when there is one,
-    /// else the standing notice (see `notice_message`).
+    /// else how far a file job is, else the standing notice (see `notice_message`).
     pub fn header_message(&self) -> &str {
-        if self.error_message.is_empty() {
-            &self.notice_message
-        } else {
+        if !self.error_message.is_empty() {
             &self.error_message
+        } else if !self.job_message.is_empty() {
+            &self.job_message
+        } else {
+            &self.notice_message
+        }
+    }
+
+    /// The colour of [`Self::header_message`]: how far a job is, is no error.
+    pub(crate) fn header_message_color(&self, p: &ColorPalette) -> u32 {
+        if self.error_message.is_empty() && !self.job_message.is_empty() {
+            p.text
+        } else {
+            p.error
         }
     }
 
@@ -2401,6 +2435,9 @@ impl AppRenderer {
         } else if self.coordinate == Coordinate::Paste {
             // Its rows are not the level's, which the cursor id stays on.
             self.list_index + 1
+        } else if self.coordinate == Coordinate::VisualList {
+            // A search can still narrow the list here.
+            self.list_index + 1
         } else {
             last_id + 1
         };
@@ -2454,6 +2491,9 @@ impl AppRenderer {
         } else {
             format!("{header}, {path}")
         };
+        if let Some(count) = crate::visual::spoken_count(self) {
+            text.push_str(&format!(", {count}"));
+        }
         // The same back arrow the parent line draws and entering a list says.
         if crate::handlers::left_leaves_this_list(self) {
             let parent = crate::list::parent_line_text(self);
@@ -2490,7 +2530,7 @@ impl AppRenderer {
             return false;
         }
         match self.coordinate.base() {
-            Coordinate::SimpleSearch => !self.search_string.is_empty(),
+            Coordinate::SimpleSearch | Coordinate::VisualList => !self.search_string.is_empty(),
             Coordinate::ExtendedSearch => !self.input_buffer.is_empty(),
             // Meta mode's typed filter over its hints.
             Coordinate::Meta | Coordinate::Paste => !self.input_buffer.is_empty(),
@@ -3061,7 +3101,7 @@ mod tests {
             assert!(!seen.contains(&c), "{c:?} listed twice");
             seen.push(c);
         }
-        assert_eq!(Coordinate::ALL.len(), 21);
+        assert_eq!(Coordinate::ALL.len(), 22);
     }
 
     #[test]

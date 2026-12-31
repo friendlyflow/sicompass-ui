@@ -67,7 +67,7 @@ fn holds_current_layer(renderer: &mut AppRenderer, also: &IdArray) -> bool {
         || renderer.pending_file_browser_open
         || !matches!(
             renderer.coordinate.base(),
-            Coordinate::General | Coordinate::SimpleSearch
+            Coordinate::General | Coordinate::SimpleSearch | Coordinate::VisualList
         )
     {
         return false;
@@ -86,7 +86,14 @@ fn holds_current_layer(renderer: &mut AppRenderer, also: &IdArray) -> bool {
             .get(at)
             .zip(rows.get(at))
             .is_some_and(|(row, elem)| {
-                row.id == *id && row.label == scope.label(id, elem, parent_has_radio)
+                row.id == *id
+                    && row.label
+                        == crate::visual::with_box(
+                            renderer,
+                            at,
+                            elem,
+                            scope.label(id, elem, parent_has_radio),
+                        )
             })
     };
     let end = |at: usize| {
@@ -162,6 +169,29 @@ pub(crate) fn show_current_layer(renderer: &mut AppRenderer) {
         renderer.coordinate = crate::handlers::rest_coordinate(renderer);
     }
     renderer.list_index = at.last().unwrap_or(0);
+}
+
+/// Read the labels of these rows of the level from the tree again, in place.
+pub(crate) fn relabel(renderer: &mut AppRenderer, rows: &[usize]) {
+    let scope = markup_scope(renderer);
+    let parent_has_radio = check_parent_has_radio(renderer);
+    for &at in rows {
+        let Some(i) = renderer
+            .total_list
+            .get(at)
+            .filter(|row| row.id.last() == Some(at))
+            .map(|_| at)
+        else {
+            continue;
+        };
+        let id = renderer.total_list[i].id.clone();
+        let Some(elem) = get_ffon_at_id(&renderer.ffon, &id).and_then(|rows| rows.get(at)) else {
+            continue;
+        };
+        let label = scope.label(&id, elem, parent_has_radio);
+        let label = crate::visual::with_box(renderer, at, elem, label);
+        renderer.total_list[i].label = label;
+    }
 }
 
 /// Filter the level the cursor is on by `search_string`, which a key just changed.
@@ -626,6 +656,8 @@ pub fn create_list_current_layer(renderer: &mut AppRenderer) {
         renderer.coordinate = crate::handlers::rest_coordinate(renderer);
     }
 
+    crate::visual::before_list(renderer);
+
     // `base()`: the colon-command family are relabelled views of General and
     // Command, and the `_` arm below zeroes `list_index` without building
     // anything — so without this a second-layer palette would come up empty.
@@ -638,6 +670,7 @@ pub fn create_list_current_layer(renderer: &mut AppRenderer) {
         Coordinate::General
         | Coordinate::Insert
         | Coordinate::InElement
+        | Coordinate::VisualList
         | Coordinate::SimpleSearch => prepare_list_style(renderer),
         Coordinate::ExtendedSearch => {
             create_list_extended_search(renderer);
@@ -708,7 +741,12 @@ pub fn create_list_current_layer(renderer: &mut AppRenderer) {
         let mut item_id = base_id.clone();
         item_id.set_last(i);
 
-        let label = scope.label(&item_id, elem, parent_has_radio);
+        let label = crate::visual::with_box(
+            renderer,
+            i,
+            elem,
+            scope.label(&item_id, elem, parent_has_radio),
+        );
 
         let data = match elem {
             FfonElement::Str(s) if tags::has_image(s) => tags::extract_image(s),
@@ -812,7 +850,8 @@ pub fn populate_list_current_layer(renderer: &mut AppRenderer, search: &str) {
     // typing "b" matched every row. There, only the text after the prefix is
     // searched, and the highlights are moved back to where they sit in the
     // full label.
-    let strip_prefix = renderer.launcher_mode;
+    // In visual mode every row has a box, so "c" would match them all too.
+    let strip_prefix = renderer.launcher_mode || renderer.visual.is_some();
     // A row without the letters so far has no use for one more: only the rows that are
     // left are looked at again.
     let among = narrows(&before, search).then(|| {
@@ -867,7 +906,7 @@ pub(crate) fn match_positions(r: &AppRenderer, i: usize) -> Vec<u32> {
             fuzzy_rank(
                 std::iter::once((0, item.label.as_str())),
                 &r.filter_query,
-                r.launcher_mode,
+                r.launcher_mode || r.visual.is_some(),
             )
             .pop()
         })
@@ -1278,14 +1317,60 @@ fn held_letters(row: &str) -> String {
     .collect()
 }
 
+/// The letters behind a checkbox's or a radio choice's own: what the row holds.
+const HELD_LETTERS: &str = "plbv";
+
 /// A checkbox's or a radio choice's prefix, with or without letters for what it holds:
-/// `-c`, `+cc`, `-rcl`. `-ci` is the editor's, and stays out because `i` is not a
-/// letter for something held.
+/// `-c`, `+cc`, `-rcl`. In visual mode a row is an input with a checkbox: `-ic`, `+icc`,
+/// and `+dic` or `+fic` for the editor's folders and files. Those are only what the label
+/// holds, because `-ci` is the editor's line and has no box: the user sees and hears them
+/// with the `i` last ([`letters_shown`]).
 pub(crate) fn is_toggle_prefix(prefix: &str) -> bool {
-    let holds = |rest: &str| rest.chars().all(|c| "plbv".contains(c));
+    let holds = |rest: &str| rest.chars().all(|c| HELD_LETTERS.contains(c));
     ["-cc", "-c", "+cc", "+c", "-rc", "-r"]
         .iter()
         .any(|toggle| prefix.strip_prefix(toggle).is_some_and(holds))
+        || checked_input(prefix).is_some()
+}
+
+/// Whether the box of an input in visual mode is checked, or `None` when `prefix` is
+/// not that of one.
+pub(crate) fn checked_input(prefix: &str) -> Option<bool> {
+    let letters = prefix.strip_prefix(['-', '+'])?;
+    let letters = letters.strip_prefix(['d', 'f']).unwrap_or(letters);
+    let boxed = letters.strip_prefix("ic")?;
+    let (checked, held) = match boxed.strip_prefix('c') {
+        Some(held) => (true, held),
+        None => (false, boxed),
+    };
+    held.chars()
+        .all(|c| HELD_LETTERS.contains(c))
+        .then_some(checked)
+}
+
+/// The letters of a prefix, without its sign, as they are drawn and spoken: as they are,
+/// but for an input in visual mode with the `i` after the last `c`. `-ic` shows `ci`,
+/// `+dicc` shows `dcci`.
+pub(crate) fn letters_shown(prefix: &str) -> std::borrow::Cow<'_, str> {
+    let letters = prefix.strip_prefix(['-', '+']).unwrap_or(prefix);
+    match checked_input(prefix.trim_end_matches(' ')) {
+        Some(true) => letters.replacen("icc", "cci", 1).into(),
+        Some(false) => letters.replacen("ic", "ci", 1).into(),
+        None => letters.into(),
+    }
+}
+
+/// `label` with a checkbox behind the `i` that says the row can be edited, which every
+/// row with a box can: `-i a` is `-ic a` or `-icc a`. The editor's folders and files
+/// keep the letter that tells them apart (`+di a` is `+dic a`), and its lines, which
+/// are `-ci`, are inputs like any other.
+pub(crate) fn boxed(label: &str, checked: bool) -> String {
+    let (prefix, text) = label.split_once(' ').unwrap_or((label, ""));
+    let sign = if prefix.starts_with('+') { '+' } else { '-' };
+    let letters = |of: &str| -> String { prefix.chars().filter(|c| of.contains(*c)).collect() };
+    let (kind, held) = (letters("df"), letters(HELD_LETTERS));
+    let checked = if checked { "cc" } else { "c" };
+    format!("{sign}{kind}i{checked}{held} {text}")
 }
 
 /// The number the list prefix of `item` shows, if it is a line of a file and the user
@@ -1317,7 +1402,7 @@ pub(crate) fn is_relative(r: &AppRenderer) -> bool {
 pub(crate) fn line_of_row(r: &AppRenderer, item: &RenderListItem) -> Option<usize> {
     use crate::app_state::LineNumbers;
     if r.line_numbers == LineNumbers::None
-        || !(item.label.starts_with("-ci ") || item.label.starts_with("+ci "))
+        || !(item.label.starts_with("-ci ") || item.label.starts_with("+ci ") || r.visual.is_some())
         || r.coordinate.base() == Coordinate::ExtendedSearch
     {
         return None;
@@ -2083,6 +2168,7 @@ pub fn timeline_entry_label(entry: &TimelineEntry, providers: &[TimelineProvider
         TimelineEntry::ProviderOp { label, command, .. } => {
             format!("{} ({})", label, command)
         }
+        TimelineEntry::Visual { label, .. } => label.clone(),
     }
 }
 
@@ -2247,7 +2333,7 @@ fn build_meta_list(renderer: &mut AppRenderer) {
 
 /// How many lines the beginner's manual has: `manual-01` to `manual-NN` in the locale
 /// files, in the order they are read.
-pub const MANUAL_LINES: usize = 30;
+pub const MANUAL_LINES: usize = 31;
 
 /// The Fluent key prefix of the application's beginner's manual: `manual-01` and on.
 pub const MANUAL_PREFIX: &str = "manual";
