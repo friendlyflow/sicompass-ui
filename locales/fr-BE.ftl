@@ -97,7 +97,7 @@ hint-t-switch-tab = t      Changer onglet
 hint-enter-switch = Enter  Changer
 hint-ctrl-u-install-update = Ctrl+U Install. MAJ
 hint-ctrl-v-paste = Ctrl+V Coller
-hint-ctrl-shift-v-buffers = Ctrl+Shift+V Tampons
+hint-ctrl-shift-v-paste-mode = Ctrl+Shift+V Mode collage
 hint-enter-paste = Enter  Coller
 hint-del-remove-buffer = Del    Retirer tampon
 hint-ctrl-d-remove-buffer = Ctrl+D Retirer tampon
@@ -128,7 +128,7 @@ mode-meta = mode méta
 mode-timeline = mode chronologie
 mode-manual = mode manuel du débutant
 mode-tab-switcher = mode sélecteur d'onglets
-mode-buffers = mode tampons
+mode-paste = mode collage
 mode-confirm-close-tab = mode confirmation fermeture onglet
 
 # Screen-reader announcements

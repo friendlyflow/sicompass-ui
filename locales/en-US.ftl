@@ -99,7 +99,7 @@ hint-t-switch-tab = t      Switch tab
 hint-enter-switch = Enter  Switch
 hint-ctrl-u-install-update = Ctrl+U Install update
 hint-ctrl-v-paste = Ctrl+V Paste
-hint-ctrl-shift-v-buffers = Ctrl+Shift+V Buffers
+hint-ctrl-shift-v-paste-mode = Ctrl+Shift+V Paste mode
 hint-enter-paste = Enter  Paste
 hint-del-remove-buffer = Del    Remove buffer
 hint-ctrl-d-remove-buffer = Ctrl+D Remove buffer
@@ -131,7 +131,7 @@ mode-meta = meta mode
 mode-timeline = timeline mode
 mode-manual = beginner's manual mode
 mode-tab-switcher = tab switcher mode
-mode-buffers = buffers mode
+mode-paste = paste mode
 mode-confirm-close-tab = confirm close tab mode
 
 # Screen-reader announcements composed at runtime. Parameters:

@@ -177,7 +177,7 @@ pub(crate) fn is_insert_mode(c: Coordinate) -> bool {
             | Coordinate::TabSwitcher
             // Meta mode filters its hints the same way, and the buffers too.
             | Coordinate::Meta
-            | Coordinate::Buffers
+            | Coordinate::Paste
     )
 }
 
@@ -1966,7 +1966,7 @@ fn update_view(app: &mut AppState) {
             | Coordinate::Command
             | Coordinate::SecondCommand
             | Coordinate::TabSwitcher
-            | Coordinate::Buffers
+            | Coordinate::Paste
             | Coordinate::Meta
             | Coordinate::InputSearch
     ) {
@@ -1987,7 +1987,7 @@ fn update_view(app: &mut AppState) {
             Coordinate::Command => ("search: ", app.renderer.input_buffer.as_str()),
             Coordinate::ExtendedSearch => ("ext search: ", app.renderer.input_buffer.as_str()),
             Coordinate::TabSwitcher => ("switch tab: ", app.renderer.input_buffer.as_str()),
-            Coordinate::Buffers => ("buffers: ", app.renderer.input_buffer.as_str()),
+            Coordinate::Paste => ("search: ", app.renderer.input_buffer.as_str()),
             Coordinate::Meta => ("search: ", app.renderer.input_buffer.as_str()),
             // SimpleSearch and InputSearch both type into `search_string`.
             _ => ("search: ", app.renderer.search_string.as_str()),
@@ -2004,8 +2004,8 @@ fn update_view(app: &mut AppState) {
                 format!(" [{row_count} items]")
             }
             // The one row of an empty list is not a buffer.
-            Coordinate::Buffers if app.renderer.buffers.list.is_empty() => " [0 items]".to_owned(),
-            Coordinate::SimpleSearch | Coordinate::Meta | Coordinate::Buffers => {
+            Coordinate::Paste if app.renderer.buffers.list.is_empty() => " [0 items]".to_owned(),
+            Coordinate::SimpleSearch | Coordinate::Meta | Coordinate::Paste => {
                 format!(" [{row_count} items]")
             }
             // A provider's walk may still be adding rows (`live_search`).
@@ -2032,10 +2032,10 @@ fn update_view(app: &mut AppState) {
         | Coordinate::SecondCommand
         | Coordinate::SimpleSearch
         | Coordinate::Meta
+        | Coordinate::Paste
         | Coordinate::InputSearch => "search: ".len(),
         Coordinate::ExtendedSearch => "ext search: ".len(),
         Coordinate::TabSwitcher => "switch tab: ".len(),
-        Coordinate::Buffers => "buffers: ".len(),
         // No editable query (e.g. the ConfirmCloseTab prompt): pin nothing.
         _ => 0,
     };
@@ -3761,7 +3761,7 @@ fn update_view(app: &mut AppState) {
                 | Coordinate::ScrollSearch
                 | Coordinate::InputSearch
                 | Coordinate::TabSwitcher
-                | Coordinate::Buffers
+                | Coordinate::Paste
                 | Coordinate::Meta
         ) {
             // search_y is the baseline — shift to cell top + padding

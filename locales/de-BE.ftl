@@ -97,7 +97,7 @@ hint-t-switch-tab = t      Reiter wechseln
 hint-enter-switch = Enter  Wechseln
 hint-ctrl-u-install-update = Ctrl+U Update install.
 hint-ctrl-v-paste = Ctrl+V Einfügen
-hint-ctrl-shift-v-buffers = Ctrl+Shift+V Puffer
+hint-ctrl-shift-v-paste-mode = Ctrl+Shift+V Paste-Modus
 hint-enter-paste = Enter  Einfügen
 hint-del-remove-buffer = Del    Puffer entfernen
 hint-ctrl-d-remove-buffer = Ctrl+D Puffer entfernen
@@ -128,7 +128,7 @@ mode-meta = Meta-Modus
 mode-timeline = Verlaufsmodus
 mode-manual = Anfängerhandbuchmodus
 mode-tab-switcher = Reiterwechsel-Modus
-mode-buffers = Puffer-Modus
+mode-paste = Paste-Modus
 mode-confirm-close-tab = Bestätigungsmodus Reiter schließen
 
 # Screen-reader announcements

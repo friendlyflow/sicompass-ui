@@ -667,7 +667,7 @@ pub fn create_list_current_layer(renderer: &mut AppRenderer) {
             build_tab_switcher_list(renderer);
             return;
         }
-        Coordinate::Buffers => {
+        Coordinate::Paste => {
             build_buffers_list(renderer);
             return;
         }
@@ -1946,7 +1946,7 @@ fn build_tab_switcher_list(renderer: &mut AppRenderer) {
         .collect();
 }
 
-/// Build the list of cut and copy buffers for `Coordinate::Buffers`, newest first.
+/// Build the list of cut and copy buffers for `Coordinate::Paste`, newest first.
 ///
 /// A row's `id` is its place in [`crate::buffers::Buffers::list`]. Its label is made as
 /// text and not from a tagged row, so a tag in something copied is only text. With

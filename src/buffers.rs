@@ -1,5 +1,5 @@
 //! The cut and copy buffers: the last [`MAX`] things cut or copied, listed by
-//! Ctrl+Shift+V (`Coordinate::Buffers`).
+//! Ctrl+Shift+V (`Coordinate::Paste`).
 //!
 //! Ctrl+V keeps pasting from where it always did: the system clipboard in a field, and
 //! [`AppRenderer::clipboard`] or `file_clipboard_path` in a list. A buffer remembers what

@@ -323,7 +323,7 @@ fn field_mode(r: &AppRenderer) -> bool {
             | Coordinate::InputSearch
             | Coordinate::Meta
             | Coordinate::TabSwitcher
-            | Coordinate::Buffers
+            | Coordinate::Paste
     )
 }
 
@@ -346,7 +346,7 @@ fn overlay(r: &AppRenderer) -> bool {
             | Coordinate::TimelineView
             | Coordinate::ConfirmCloseTab
             | Coordinate::TabSwitcher
-            | Coordinate::Buffers
+            | Coordinate::Paste
     )
 }
 

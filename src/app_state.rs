@@ -285,7 +285,7 @@ pub enum Coordinate {
     TabSwitcher,
     /// The last cuts and copies (Ctrl+Shift+V), narrowed down by typing. Enter
     /// pastes one ([`crate::buffers`]).
-    Buffers,
+    Paste,
     // ---- The colon-command family ----------------------------------------
     //
     // Two relabelled views of two base modes. They exist so each colon layer
@@ -362,7 +362,7 @@ impl Coordinate {
         Coordinate::Manual,
         Coordinate::ConfirmCloseTab,
         Coordinate::TabSwitcher,
-        Coordinate::Buffers,
+        Coordinate::Paste,
         Coordinate::SessionFirstCommand,
         Coordinate::SecondCommand,
     ];
@@ -393,7 +393,7 @@ impl Coordinate {
             Coordinate::Manual => "beginner's manual mode",
             Coordinate::ConfirmCloseTab => "confirm close tab mode",
             Coordinate::TabSwitcher => "tab switcher mode",
-            Coordinate::Buffers => "buffers mode",
+            Coordinate::Paste => "paste mode",
             Coordinate::SessionFirstCommand => "first command mode",
             Coordinate::SecondCommand => "second command mode",
         }
@@ -423,7 +423,7 @@ impl Coordinate {
             Coordinate::Manual => "mode-manual",
             Coordinate::ConfirmCloseTab => "mode-confirm-close-tab",
             Coordinate::TabSwitcher => "mode-tab-switcher",
-            Coordinate::Buffers => "mode-buffers",
+            Coordinate::Paste => "mode-paste",
             Coordinate::SessionFirstCommand => "mode-first-command",
             Coordinate::SecondCommand => "mode-second-command",
         };
@@ -2359,7 +2359,7 @@ impl AppRenderer {
         // not on screen.
         let position = if self.search_found_nothing() {
             0
-        } else if self.coordinate == Coordinate::Buffers {
+        } else if self.coordinate == Coordinate::Paste {
             // Its rows are not the level's, which the cursor id stays on.
             self.list_index + 1
         } else {
@@ -2454,7 +2454,7 @@ impl AppRenderer {
             Coordinate::SimpleSearch => !self.search_string.is_empty(),
             Coordinate::ExtendedSearch => !self.input_buffer.is_empty(),
             // Meta mode's typed filter over its hints.
-            Coordinate::Meta | Coordinate::Buffers => !self.input_buffer.is_empty(),
+            Coordinate::Meta | Coordinate::Paste => !self.input_buffer.is_empty(),
             // A line being written filters like a search (`list::filter_compose`).
             Coordinate::Command if self.current_command == CommandPhase::Compose => {
                 !self.input_buffer.is_empty()

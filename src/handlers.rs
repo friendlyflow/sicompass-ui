@@ -38,7 +38,7 @@ pub(crate) fn list_row_is_cursor_id(r: &AppRenderer) -> bool {
                 | Coordinate::TimelineView
                 | Coordinate::Manual
                 | Coordinate::ConfirmCloseTab
-                | Coordinate::Buffers
+                | Coordinate::Paste
                 | Coordinate::TabSwitcher
         )
 }
@@ -79,7 +79,7 @@ pub fn handle_up(r: &mut AppRenderer) {
         | Coordinate::Manual
         | Coordinate::TimelineView
         | Coordinate::ConfirmCloseTab
-        | Coordinate::Buffers
+        | Coordinate::Paste
         | Coordinate::TabSwitcher => {
             r.error_message.clear();
             if r.list_index > 0 {
@@ -138,7 +138,7 @@ pub fn handle_down(r: &mut AppRenderer) {
         | Coordinate::Manual
         | Coordinate::TimelineView
         | Coordinate::ConfirmCloseTab
-        | Coordinate::Buffers
+        | Coordinate::Paste
         | Coordinate::TabSwitcher => {
             r.error_message.clear();
             let max_index = r.active_list_len().saturating_sub(1);
@@ -1240,7 +1240,7 @@ fn page(r: &mut AppRenderer, down: bool) {
         | Coordinate::Manual
         | Coordinate::Meta
         | Coordinate::TimelineView
-        | Coordinate::Buffers
+        | Coordinate::Paste
         | Coordinate::TabSwitcher
         | Coordinate::ConfirmCloseTab => {
             r.error_message.clear();
@@ -1421,7 +1421,7 @@ fn whole_end(r: &mut AppRenderer, last: bool) {
         | Coordinate::Manual
         | Coordinate::Meta
         | Coordinate::TimelineView
-        | Coordinate::Buffers
+        | Coordinate::Paste
         | Coordinate::TabSwitcher
         | Coordinate::ConfirmCloseTab => list_end(r, last),
         _ => {}
@@ -1448,7 +1448,7 @@ fn list_end(r: &mut AppRenderer, last: bool) {
                 | Coordinate::TimelineView
                 | Coordinate::Manual
                 | Coordinate::ConfirmCloseTab
-                | Coordinate::Buffers
+                | Coordinate::Paste
                 | Coordinate::TabSwitcher
         ) {
             r.sync_current_id_from_list();
@@ -4940,7 +4940,7 @@ pub fn handle_escape(r: &mut AppRenderer) {
             r.needs_redraw = true;
             return;
         }
-        Coordinate::Buffers => {
+        Coordinate::Paste => {
             // Out of a field, the field as it was. Out of a list, the list.
             if r.field_stash.is_some() {
                 handle_escape_field(r);
@@ -5117,7 +5117,7 @@ pub fn handle_input(r: &mut AppRenderer, text: &str) {
             }
             r.needs_redraw = true;
         }
-        Coordinate::TabSwitcher | Coordinate::Buffers | Coordinate::Meta => {
+        Coordinate::TabSwitcher | Coordinate::Paste | Coordinate::Meta => {
             // Type-to-filter the MRU tab list by name, or meta mode's hints. `create_list_current_layer`
             // rebuilds the tab buttons; `populate_list_current_layer` fuzzy-filters
             // them into `filtered_list_indices`.
@@ -5256,7 +5256,7 @@ pub fn handle_backspace(r: &mut AppRenderer) {
         | Coordinate::Insert
         | Coordinate::ScrollSearch
         | Coordinate::ExtendedSearch
-        | Coordinate::Buffers
+        | Coordinate::Paste
         | Coordinate::TabSwitcher
         | Coordinate::Meta => {
             let buffer_changed = if has_selection(r) {
@@ -5268,7 +5268,7 @@ pub fn handle_backspace(r: &mut AppRenderer) {
                     r.coordinate,
                     Coordinate::Command
                         | Coordinate::ExtendedSearch
-                        | Coordinate::Buffers
+                        | Coordinate::Paste
                         | Coordinate::TabSwitcher
                         | Coordinate::Meta
                 ) {
@@ -5302,7 +5302,7 @@ pub fn handle_backspace(r: &mut AppRenderer) {
                     r.coordinate,
                     Coordinate::Command
                         | Coordinate::ExtendedSearch
-                        | Coordinate::Buffers
+                        | Coordinate::Paste
                         | Coordinate::TabSwitcher
                         | Coordinate::Meta
                 ) {
@@ -6607,7 +6607,7 @@ pub fn handle_home(r: &mut AppRenderer) {
         Coordinate::Manual
         | Coordinate::Meta
         | Coordinate::TimelineView
-        | Coordinate::Buffers
+        | Coordinate::Paste
         | Coordinate::TabSwitcher
         | Coordinate::ConfirmCloseTab => list_end(r, false),
         // The first target on the line the selected one is drawn on: the start
@@ -6675,7 +6675,7 @@ pub fn handle_end(r: &mut AppRenderer) {
         Coordinate::Manual
         | Coordinate::Meta
         | Coordinate::TimelineView
-        | Coordinate::Buffers
+        | Coordinate::Paste
         | Coordinate::TabSwitcher
         | Coordinate::ConfirmCloseTab => list_end(r, true),
         Coordinate::InElement => crate::in_element::go_to_line_end(r, true),
@@ -7071,7 +7071,7 @@ fn maybe_update_search(r: &mut AppRenderer) {
             list::refilter_command(r);
         }
         Coordinate::SimpleSearch => list::search_current_layer(r),
-        Coordinate::TabSwitcher | Coordinate::Buffers | Coordinate::Meta => {
+        Coordinate::TabSwitcher | Coordinate::Paste | Coordinate::Meta => {
             let s = r.input_buffer.clone();
             list::create_list_current_layer(r);
             list::populate_list_current_layer(r, &s);
@@ -7905,7 +7905,7 @@ pub fn handle_ctrl_shift_v(r: &mut AppRenderer) {
     } else {
         return;
     }
-    r.coordinate = Coordinate::Buffers;
+    r.coordinate = Coordinate::Paste;
     r.input_buffer.clear();
     r.cursor_position = 0;
     r.scroll_offset = 0;
@@ -15361,7 +15361,7 @@ mod tests {
             Coordinate::Meta,
             Coordinate::TimelineView,
             Coordinate::TabSwitcher,
-            Coordinate::Buffers,
+            Coordinate::Paste,
             Coordinate::ConfirmCloseTab,
         ] {
             let mut r = drawn_ten(mode);

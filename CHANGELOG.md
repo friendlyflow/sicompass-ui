@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Ctrl+Shift+V lists the last 32 things cut or copied, in general mode and in insert mode. Typing narrows them down, Enter pastes one the way Ctrl+V does, and Delete or Ctrl+D takes one out. Every row holds the whole text. Passwords never go in. An embedder that gives a folder (`HostHooks::buffers_dir`) has them back at the next start.
+- Ctrl+Shift+V opens paste mode, which lists the last 32 things cut or copied, in general mode and in insert mode. Typing narrows them down, Enter pastes one the way Ctrl+V does, and Delete or Ctrl+D takes one out. Every row holds the whole text. Passwords never go in. An embedder that gives a folder (`HostHooks::buffers_dir`) has them back at the next start.
 - Two files of the same name can be cut one after the other. The second one took the place of the first.
 - Ctrl+Z in a field no longer crashes when the edit is the first thing done in the tab.
 - A tab key pressed in the list Ctrl+: opens over a chat message no longer sends the message.

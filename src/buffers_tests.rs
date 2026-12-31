@@ -156,7 +156,7 @@ fn newest_first_and_the_same_thing_again_moves_up() {
     }
     assert_eq!(texts(&r), ["one", "three", "two"]);
     open(&mut r);
-    assert_eq!(r.coordinate, Coordinate::Buffers);
+    assert_eq!(r.coordinate, Coordinate::Paste);
     assert_eq!(labels(&r), ["-b one", "-b three", "-b two"]);
     assert_eq!(r.list_index, 0);
     assert!(said(&r).ends_with("b one"), "{:?}", said(&r));
@@ -256,7 +256,7 @@ fn nothing_copied_yet() {
     let none = handlers::localized("buffers-none", "(no buffers)");
     assert_eq!(labels(&r), [format!("- {none}")]);
     plain(&mut r, Keycode::Delete);
-    assert_eq!(r.coordinate, Coordinate::Buffers);
+    assert_eq!(r.coordinate, Coordinate::Paste);
     plain(&mut r, Keycode::Return);
     assert_eq!(r.coordinate, Coordinate::General);
     assert_eq!(tree(&r), ["one"]);
@@ -312,7 +312,7 @@ fn delete_and_ctrl_d_take_one_out() {
     ctrl(&mut r, Keycode::D);
     assert_eq!(labels(&r), ["-b two"]);
     assert_eq!(r.list_index, 0);
-    assert_eq!(r.coordinate, Coordinate::Buffers);
+    assert_eq!(r.coordinate, Coordinate::Paste);
 }
 
 #[test]
@@ -432,7 +432,7 @@ fn from_a_field_the_text_goes_in_at_the_caret() {
     let mut r = editing();
     r.cursor_position = 6;
     open(&mut r);
-    assert_eq!(r.coordinate, Coordinate::Buffers);
+    assert_eq!(r.coordinate, Coordinate::Paste);
     assert!(r.input_buffer.is_empty(), "the search starts empty");
     plain(&mut r, Keycode::Return);
     assert_eq!(r.coordinate, Coordinate::Insert);
@@ -522,9 +522,9 @@ fn a_tab_key_over_a_chat_field_sends_nothing() {
     });
     plain(&mut r, Keycode::A);
     open(&mut r);
-    assert_eq!(r.coordinate, Coordinate::Buffers);
+    assert_eq!(r.coordinate, Coordinate::Paste);
     assert!(!handlers::settle_mode_for_tab_action(&mut r));
-    assert_eq!(r.coordinate, Coordinate::Buffers);
+    assert_eq!(r.coordinate, Coordinate::Paste);
     plain(&mut r, Keycode::Escape);
     assert_eq!(r.input_buffer, "draft");
 }

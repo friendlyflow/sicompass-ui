@@ -55,7 +55,7 @@ const NAV_UP_DOWN: &[Coordinate] = &[
     Coordinate::Manual,
     Coordinate::ConfirmCloseTab,
     Coordinate::TabSwitcher,
-    Coordinate::Buffers,
+    Coordinate::Paste,
 ];
 
 // Modes where PgUp/PgDn move a screen (`handlers::page`): every mode with a
@@ -77,7 +77,7 @@ const PAGE_MODES: &[Coordinate] = &[
     Coordinate::Manual,
     Coordinate::ConfirmCloseTab,
     Coordinate::TabSwitcher,
-    Coordinate::Buffers,
+    Coordinate::Paste,
 ];
 
 // Every base mode (`Coordinate::base()` folds the colon-command family into
@@ -101,7 +101,7 @@ const ALL_MODES: &[Coordinate] = &[
     Coordinate::Manual,
     Coordinate::ConfirmCloseTab,
     Coordinate::TabSwitcher,
-    Coordinate::Buffers,
+    Coordinate::Paste,
 ];
 
 // Tab management (Ctrl+T, Ctrl+Shift+T, Ctrl+1..9): every mode except the two
@@ -122,7 +122,7 @@ const TAB_MODES: &[Coordinate] = &[
     Coordinate::Dashboard,
     Coordinate::Meta,
     Coordinate::TimelineView,
-    Coordinate::Buffers,
+    Coordinate::Paste,
 ];
 
 // Ctrl+Tab / Ctrl+Shift+Tab: `TAB_MODES` plus the switcher they open, so repeated
@@ -142,7 +142,7 @@ const TAB_CYCLE_MODES: &[Coordinate] = &[
     Coordinate::Meta,
     Coordinate::TimelineView,
     Coordinate::TabSwitcher,
-    Coordinate::Buffers,
+    Coordinate::Paste,
 ];
 
 // Modes where Undo/Redo are active
@@ -906,7 +906,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
             Coordinate::Dashboard,
             Coordinate::ConfirmCloseTab,
             Coordinate::TabSwitcher,
-            Coordinate::Buffers,
+            Coordinate::Paste,
         ],
         label: "Esc    Back",
         is_available: not_at_root_unless_escape_dismisses,
@@ -934,7 +934,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
             Coordinate::Dashboard,
             Coordinate::ConfirmCloseTab,
             Coordinate::TabSwitcher,
-            Coordinate::Buffers,
+            Coordinate::Paste,
         ],
         label: "",
         is_available: always,
@@ -1312,7 +1312,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
             Coordinate::Meta,
             Coordinate::TimelineView,
             Coordinate::TabSwitcher,
-            Coordinate::Buffers,
+            Coordinate::Paste,
             Coordinate::ConfirmCloseTab,
         ],
         label: "",
@@ -1360,7 +1360,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
             Coordinate::Meta,
             Coordinate::TimelineView,
             Coordinate::TabSwitcher,
-            Coordinate::Buffers,
+            Coordinate::Paste,
             Coordinate::ConfirmCloseTab,
         ],
         label: "",
@@ -1443,7 +1443,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
             Coordinate::Meta,
             Coordinate::TimelineView,
             Coordinate::TabSwitcher,
-            Coordinate::Buffers,
+            Coordinate::Paste,
             Coordinate::ConfirmCloseTab,
         ],
         label: "",
@@ -1463,7 +1463,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
             Coordinate::Meta,
             Coordinate::TimelineView,
             Coordinate::TabSwitcher,
-            Coordinate::Buffers,
+            Coordinate::Paste,
             Coordinate::ConfirmCloseTab,
         ],
         label: "",
@@ -1683,7 +1683,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
             Coordinate::ScrollSearch,
             Coordinate::InputSearch,
             Coordinate::TabSwitcher,
-            Coordinate::Buffers,
+            Coordinate::Paste,
             Coordinate::Meta,
         ],
         label: "Ctrl+Bspc Delete word",
@@ -1734,7 +1734,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
             Coordinate::ScrollSearch,
             Coordinate::InputSearch,
             Coordinate::TabSwitcher,
-            Coordinate::Buffers,
+            Coordinate::Paste,
             Coordinate::Meta,
         ],
         label: "Bspc   Backspace",
@@ -1953,7 +1953,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         key2: Some(Keycode::KpEnter),
         ctrl: false,
         shift: false,
-        modes: &[Coordinate::Buffers],
+        modes: &[Coordinate::Paste],
         label: "Enter  Paste",
         is_available: always,
         handle: handlers::handle_enter_buffers,
@@ -1964,7 +1964,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         key2: None,
         ctrl: false,
         shift: false,
-        modes: &[Coordinate::Buffers],
+        modes: &[Coordinate::Paste],
         label: "Del    Remove buffer",
         is_available: always,
         handle: handlers::handle_buffers_delete,
@@ -1974,7 +1974,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         key2: None,
         ctrl: true,
         shift: false,
-        modes: &[Coordinate::Buffers],
+        modes: &[Coordinate::Paste],
         label: "Ctrl+D Remove buffer",
         is_available: always,
         handle: handlers::handle_buffers_delete,
@@ -2690,7 +2690,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         ctrl: true,
         shift: true,
         modes: &[Coordinate::General, Coordinate::Insert],
-        label: "Ctrl+Shift+V Buffers",
+        label: "Ctrl+Shift+V Paste mode",
         is_available: crate::buffers::available,
         handle: handlers::handle_ctrl_shift_v,
     },

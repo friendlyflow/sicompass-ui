@@ -97,7 +97,7 @@ hint-t-switch-tab = t      Wissel tabblad
 hint-enter-switch = Enter  Wissel
 hint-ctrl-u-install-update = Ctrl+U Update install.
 hint-ctrl-v-paste = Ctrl+V Plakken
-hint-ctrl-shift-v-buffers = Ctrl+Shift+V Buffers
+hint-ctrl-shift-v-paste-mode = Ctrl+Shift+V Plakmodus
 hint-enter-paste = Enter  Plakken
 hint-del-remove-buffer = Del    Verwijder buffer
 hint-ctrl-d-remove-buffer = Ctrl+D Verwijder buffer
@@ -128,7 +128,7 @@ mode-meta = metamodus
 mode-timeline = tijdlijnmodus
 mode-manual = beginnershandleidingmodus
 mode-tab-switcher = tabbladwisselaarmodus
-mode-buffers = buffersmodus
+mode-paste = plakmodus
 mode-confirm-close-tab = bevestigingsmodus tabblad sluiten
 
 # Screen-reader announcements
