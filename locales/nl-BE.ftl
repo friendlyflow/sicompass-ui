@@ -49,6 +49,7 @@ hint-enter-execute = Enter  Voer uit
 hint-enter-open = Enter  Open
 hint-enter-follow-link = Enter  Volg link
 hint-enter-go-to-element = Enter  Ga naar elem.
+hint-enter-go-there = Enter  Ga erheen
 hint-enter-go-to-match = Enter  Ga naar match
 
 hint-f-search = F      Zoeken
@@ -94,6 +95,7 @@ hint-ctrl-shift-z-redo = Ctrl+Shift+Z Opnieuw
 hint-ctrl-t-new-tab = Ctrl+T Nieuw tabblad
 hint-ctrl-tab-next-tab = Ctrl+Tab Volg. tabblad
 hint-t-switch-tab = t      Wissel tabblad
+hint-g-goto = g      Goto
 hint-enter-switch = Enter  Wissel
 hint-ctrl-u-install-update = Ctrl+U Update install.
 hint-ctrl-v-paste = Ctrl+V Plakken
@@ -129,6 +131,7 @@ mode-timeline = tijdlijnmodus
 mode-manual = beginnershandleidingmodus
 mode-tab-switcher = tabbladwisselaarmodus
 mode-paste = plakmodus
+mode-goto = goto-modus
 mode-confirm-close-tab = bevestigingsmodus tabblad sluiten
 
 # Screen-reader announcements
@@ -245,7 +248,8 @@ manual-22 = In-elementmodus: druk op Rechts op een regel met meerdere links, kno
 manual-23 = Metamodus: druk op m om elke toets te zien die werkt op de regel waar je op staat, en typ om ze te beperken. Tijdlijnmodus: druk op z om te zien wat je deed. Ctrl+Z maakt ongedaan en Ctrl+Shift+Z herhaalt.
 manual-24 = De beginnershandleidingmodus is deze lijst. Escape brengt je altijd terug naar de algemene modus, en Tab opent de handleiding weer.
 manual-25 = De tabbladwisselaarmodus houdt meerdere plekken tegelijk open. Druk op t om de wisselaar te openen en kies er een met Enter, of druk op Ctrl+T om een nieuwe plek te openen.
-manual-26 = Ctrl+C kopieert de regel waar je op staat, Ctrl+Shift+C kopieert een link of een waarde, en Ctrl+V plakt. Ctrl+Shift+V toont de laatste 32 dingen die je knipte of kopieerde, ook terwijl je typt, en Enter plakt wat je kiest. Ctrl+W zegt waar je bent.
-manual-27 = Muis: een klik gebruikt een regel meteen, zoals Enter of Rechts dat zou doen. Een klik op de regel boven de lijst gaat terug, en een rechtermuisklik of een klik naast de lijst is Escape. Een aanraakscherm werkt op dezelfde manier, en de tutorial legt beide uit.
-manual-28 = Een schermlezer leest elke regel waar je op terechtkomt. Ben je verdwaald, druk dan op Escape, of twee keer op Home om opnieuw bovenaan te beginnen.
-manual-29 = Open daarna de tutorial in de lijst met programma's. Daar kun je elk element uit deze handleiding uitproberen. Het instellingenprogramma wijzigt de lettergrootte en de kleuren.
+manual-26 = Goto-modus: druk op g in de algemene modus om overal naartoe te gaan zonder je plaats kwijt te raken. Er opent een nieuw tabblad op de lijst van je programma's. Typ om die in te korten, ga erin met Rechts en eruit met Links, en druk op Enter waar je wilt zijn. Escape sluit het nieuwe tabblad weer.
+manual-27 = Ctrl+C kopieert de regel waar je op staat, Ctrl+Shift+C kopieert een link of een waarde, en Ctrl+V plakt. Ctrl+Shift+V toont de laatste 32 dingen die je knipte of kopieerde, ook terwijl je typt, en Enter plakt wat je kiest. Ctrl+W zegt waar je bent.
+manual-28 = Muis: een klik gebruikt een regel meteen, zoals Enter of Rechts dat zou doen. Een klik op de regel boven de lijst gaat terug, en een rechtermuisklik of een klik naast de lijst is Escape. Een aanraakscherm werkt op dezelfde manier, en de tutorial legt beide uit.
+manual-29 = Een schermlezer leest elke regel waar je op terechtkomt. Ben je verdwaald, druk dan op Escape, of twee keer op Home om opnieuw bovenaan te beginnen.
+manual-30 = Open daarna de tutorial in de lijst met programma's. Daar kun je elk element uit deze handleiding uitproberen. Het instellingenprogramma wijzigt de lettergrootte en de kleuren.

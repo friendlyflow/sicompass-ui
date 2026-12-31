@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `g` in general mode opens goto mode: a new tab on the list of programs, to search and walk through with Right and Left. Enter puts the tab inside the row you are on, or on it when it has nothing inside, and Escape closes the tab again. The tab it was opened from, with a session running in it, stays as it is.
+- Two tabs that are both in the settings each keep their own place there.
 - Ctrl+Shift+V opens paste mode, which lists the last 32 things cut or copied, in general mode and in insert mode. Typing narrows them down, Enter pastes one the way Ctrl+V does, and Delete or Ctrl+D takes one out. Every row holds the whole text. Passwords never go in. An embedder that gives a folder (`HostHooks::buffers_dir`) has them back at the next start.
 - Two files of the same name can be cut one after the other. The second one took the place of the first.
 - Ctrl+Z in a field no longer crashes when the edit is the first thing done in the tab.

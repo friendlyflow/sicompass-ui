@@ -49,6 +49,7 @@ hint-enter-execute = Enter  Exécuter
 hint-enter-open = Enter  Ouvrir
 hint-enter-follow-link = Enter  Suivre lien
 hint-enter-go-to-element = Enter  Aller à élém.
+hint-enter-go-there = Enter  Y aller
 hint-enter-go-to-match = Enter  Aller corresp.
 
 hint-f-search = F      Recherche
@@ -94,6 +95,7 @@ hint-ctrl-shift-z-redo = Ctrl+Shift+Z Refaire
 hint-ctrl-t-new-tab = Ctrl+T Nouvel onglet
 hint-ctrl-tab-next-tab = Ctrl+Tab Onglet suiv.
 hint-t-switch-tab = t      Changer onglet
+hint-g-goto = g      Goto
 hint-enter-switch = Enter  Changer
 hint-ctrl-u-install-update = Ctrl+U Install. MAJ
 hint-ctrl-v-paste = Ctrl+V Coller
@@ -129,6 +131,7 @@ mode-timeline = mode chronologie
 mode-manual = mode manuel du débutant
 mode-tab-switcher = mode sélecteur d'onglets
 mode-paste = mode collage
+mode-goto = mode goto
 mode-confirm-close-tab = mode confirmation fermeture onglet
 
 # Screen-reader announcements
@@ -245,7 +248,8 @@ manual-22 = Mode dans l'élément : appuyez sur Droite sur une ligne avec plusie
 manual-23 = Mode méta : appuyez sur m pour voir chaque touche qui marche sur la ligne où vous êtes, et tapez pour réduire la liste. Mode chronologie : appuyez sur z pour voir ce que vous avez fait. Ctrl+Z annule et Ctrl+Shift+Z rétablit.
 manual-24 = Le mode manuel du débutant est cette liste. Échap vous ramène toujours au mode général, et Tab rouvre le manuel.
 manual-25 = Le mode sélecteur d'onglets garde plusieurs endroits ouverts à la fois. Appuyez sur t pour ouvrir le sélecteur et en choisir un avec Entrée, ou sur Ctrl+T pour ouvrir un nouvel endroit.
-manual-26 = Ctrl+C copie la ligne où vous êtes, Ctrl+Shift+C copie un lien ou une valeur, et Ctrl+V colle. Ctrl+Shift+V montre les 32 dernières choses coupées ou copiées, aussi pendant que vous tapez, et Enter colle celle que vous choisissez. Ctrl+W dit où vous êtes.
-manual-27 = Souris : un clic utilise une ligne tout de suite, comme Entrée ou Droite. Un clic sur la ligne au-dessus de la liste revient en arrière, et un clic droit ou un clic à côté de la liste équivaut à Échap. Un écran tactile marche de la même façon, et le tutoriel explique les deux.
-manual-28 = Un lecteur d'écran lit chaque ligne où vous arrivez. Si vous êtes perdu, appuyez sur Échap, ou deux fois sur Début pour recommencer tout en haut.
-manual-29 = Ensuite, ouvrez le tutoriel dans la liste des programmes. Il vous laisse essayer chaque élément de ce manuel. Le programme des réglages change la taille du texte et les couleurs.
+manual-26 = Mode goto : appuyez sur g en mode général pour aller n'importe où sans perdre votre place. Un nouvel onglet s'ouvre sur la liste de vos programmes. Tapez pour la réduire, entrez avec Droite et sortez avec Gauche, et appuyez sur Entrée là où vous voulez être. Échap referme le nouvel onglet.
+manual-27 = Ctrl+C copie la ligne où vous êtes, Ctrl+Shift+C copie un lien ou une valeur, et Ctrl+V colle. Ctrl+Shift+V montre les 32 dernières choses coupées ou copiées, aussi pendant que vous tapez, et Enter colle celle que vous choisissez. Ctrl+W dit où vous êtes.
+manual-28 = Souris : un clic utilise une ligne tout de suite, comme Entrée ou Droite. Un clic sur la ligne au-dessus de la liste revient en arrière, et un clic droit ou un clic à côté de la liste équivaut à Échap. Un écran tactile marche de la même façon, et le tutoriel explique les deux.
+manual-29 = Un lecteur d'écran lit chaque ligne où vous arrivez. Si vous êtes perdu, appuyez sur Échap, ou deux fois sur Début pour recommencer tout en haut.
+manual-30 = Ensuite, ouvrez le tutoriel dans la liste des programmes. Il vous laisse essayer chaque élément de ce manuel. Le programme des réglages change la taille du texte et les couleurs.

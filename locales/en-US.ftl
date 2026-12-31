@@ -51,6 +51,7 @@ hint-enter-execute = Enter  Execute
 hint-enter-open = Enter  Open
 hint-enter-follow-link = Enter  Follow link
 hint-enter-go-to-element = Enter  Go to element
+hint-enter-go-there = Enter  Go there
 hint-enter-go-to-match = Enter  Go to match
 
 hint-f-search = F      Search
@@ -96,6 +97,7 @@ hint-ctrl-shift-z-redo = Ctrl+Shift+Z Redo
 hint-ctrl-t-new-tab = Ctrl+T New tab
 hint-ctrl-tab-next-tab = Ctrl+Tab Next tab
 hint-t-switch-tab = t      Switch tab
+hint-g-goto = g      Goto
 hint-enter-switch = Enter  Switch
 hint-ctrl-u-install-update = Ctrl+U Install update
 hint-ctrl-v-paste = Ctrl+V Paste
@@ -132,6 +134,7 @@ mode-timeline = timeline mode
 mode-manual = beginner's manual mode
 mode-tab-switcher = tab switcher mode
 mode-paste = paste mode
+mode-goto = goto mode
 mode-confirm-close-tab = confirm close tab mode
 
 # Screen-reader announcements composed at runtime. Parameters:
@@ -255,7 +258,8 @@ manual-22 = Element mode: press Right on a line with several links, buttons, pic
 manual-23 = Meta mode: press m to see every key that works on the line you are on, and type to narrow them down. Timeline mode: press z to see what you did. Ctrl+Z undoes and Ctrl+Shift+Z redoes.
 manual-24 = Beginner's manual mode is this list. Escape always takes you back to general mode, and Tab opens the manual again.
 manual-25 = Tab switcher mode keeps several places open at once. Press t to open the switcher and pick one with Enter, or press Ctrl+T to open a new place.
-manual-26 = Ctrl+C copies the line you are on, Ctrl+Shift+C copies a link or a value, and Ctrl+V pastes. Ctrl+Shift+V lists the last 32 things you cut or copied, also while you are typing, and Enter pastes the one you pick. Ctrl+W tells you where you are.
-manual-27 = Mouse: a click uses a line at once, as Enter or Right would. A click on the line above the list goes back, and a right click or a click beside the list is Escape. A touch screen works the same way, and the tutorial explains both.
-manual-28 = A screen reader reads every line you land on. If you are lost, press Escape, or press Home twice to start again from the top.
-manual-29 = Next, open the tutorial from the list of programs. It lets you try every element in this manual. The settings program changes the font size and the colours.
+manual-26 = Goto mode: press g in general mode to go anywhere without losing your place. It opens a new tab on the list of your programs. Type to narrow it down, go in with Right and out with Left, and press Enter where you want to be. Escape closes the new tab again.
+manual-27 = Ctrl+C copies the line you are on, Ctrl+Shift+C copies a link or a value, and Ctrl+V pastes. Ctrl+Shift+V lists the last 32 things you cut or copied, also while you are typing, and Enter pastes the one you pick. Ctrl+W tells you where you are.
+manual-28 = Mouse: a click uses a line at once, as Enter or Right would. A click on the line above the list goes back, and a right click or a click beside the list is Escape. A touch screen works the same way, and the tutorial explains both.
+manual-29 = A screen reader reads every line you land on. If you are lost, press Escape, or press Home twice to start again from the top.
+manual-30 = Next, open the tutorial from the list of programs. It lets you try every element in this manual. The settings program changes the font size and the colours.

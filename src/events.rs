@@ -74,7 +74,9 @@ pub(crate) fn with_tab_sync<T>(r: &mut AppRenderer, f: impl FnOnce(&mut AppRende
         slot.provider_path = new_path;
     }
     let tab_structure_changed = r.active_tab != prior_active || r.tabs.len() != prior_len;
-    if snap_changed && !tab_structure_changed {
+    // Goto mode's tab is not chosen yet: Enter saves it, Escape closes it.
+    let choosing = r.coordinate == Coordinate::Goto;
+    if snap_changed && !tab_structure_changed && !choosing {
         crate::handlers::persist_tabs(r);
     }
 

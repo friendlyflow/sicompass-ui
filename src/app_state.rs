@@ -138,7 +138,7 @@ impl From<ash::LoadingError> for SiError {
 
 /// Where the beginner's manual (Tab, [`Coordinate::Manual`]) takes its lines: the
 /// Fluent keys `<prefix>-01` to `<prefix>-<lines>`, read in that order. The
-/// default is the application's own manual, `manual-01` to `manual-29` in this
+/// default is the application's own manual, `manual-01` to `manual-30` in this
 /// crate's locale files. An embedder with its own manual registers its keys in
 /// every language it offers and sets [`AppRenderer::manual`]. The rules the
 /// lines are written to are in `docs/manual-guidelines.md`.
@@ -286,6 +286,11 @@ pub enum Coordinate {
     /// The last cuts and copies (Ctrl+Shift+V), narrowed down by typing. Enter
     /// pastes one ([`crate::buffers`]).
     Paste,
+    /// `g`: a new tab on the list of programs, searched and walked to where it should
+    /// be. Enter goes there, Escape closes the tab again. Behaves like
+    /// [`Coordinate::SimpleSearch`], see [`Coordinate::base`], but for those two keys
+    /// (`handlers::handle_enter_goto`, `handlers::leave_goto`).
+    Goto,
     // ---- The colon-command family ----------------------------------------
     //
     // Two relabelled views of two base modes. They exist so each colon layer
@@ -331,6 +336,7 @@ impl Coordinate {
         match self {
             Coordinate::SessionFirstCommand => Coordinate::General,
             Coordinate::SecondCommand => Coordinate::Command,
+            Coordinate::Goto => Coordinate::SimpleSearch,
             other => other,
         }
     }
@@ -344,7 +350,7 @@ impl Coordinate {
     /// Every variant. Exists so the locale-coverage test can assert that each
     /// mode resolves in all four bundles without a hand-maintained list that
     /// silently misses a new variant.
-    pub const ALL: [Coordinate; 20] = [
+    pub const ALL: [Coordinate; 21] = [
         Coordinate::General,
         Coordinate::Insert,
         Coordinate::InElement,
@@ -363,6 +369,7 @@ impl Coordinate {
         Coordinate::ConfirmCloseTab,
         Coordinate::TabSwitcher,
         Coordinate::Paste,
+        Coordinate::Goto,
         Coordinate::SessionFirstCommand,
         Coordinate::SecondCommand,
     ];
@@ -394,6 +401,7 @@ impl Coordinate {
             Coordinate::ConfirmCloseTab => "confirm close tab mode",
             Coordinate::TabSwitcher => "tab switcher mode",
             Coordinate::Paste => "paste mode",
+            Coordinate::Goto => "goto mode",
             Coordinate::SessionFirstCommand => "first command mode",
             Coordinate::SecondCommand => "second command mode",
         }
@@ -424,6 +432,7 @@ impl Coordinate {
             Coordinate::ConfirmCloseTab => "mode-confirm-close-tab",
             Coordinate::TabSwitcher => "mode-tab-switcher",
             Coordinate::Paste => "mode-paste",
+            Coordinate::Goto => "mode-goto",
             Coordinate::SessionFirstCommand => "mode-first-command",
             Coordinate::SecondCommand => "mode-second-command",
         };
@@ -540,6 +549,15 @@ pub struct FieldStash {
     pub previous_coordinate: Coordinate,
     pub rows: Vec<RenderListItem>,
     pub kinds: Vec<FieldRow>,
+}
+
+/// The session view fields of the tab goto mode was opened from
+/// ([`AppRenderer::goto_return`]).
+#[derive(Debug, Clone, Default)]
+pub struct GotoReturn {
+    pub session_view_return_id: Option<IdArray>,
+    pub session_view_parent_label: Option<String>,
+    pub session_view_row_id: Option<String>,
 }
 
 /// A window-management action requested from the keyboard (`c` controls palette)
@@ -1266,6 +1284,9 @@ pub struct AppRenderer {
     /// (Delete / Ctrl+D on a busy tab). Cancelling or confirming then returns to
     /// the switcher, and `mode` is what the switcher itself returns to.
     pub close_confirm_switcher_return: Option<Coordinate>,
+    /// What the tab `g` was pressed in knew of its session view. Set while
+    /// `Coordinate::Goto` is open, and put back when it is cancelled.
+    pub goto_return: Option<GotoReturn>,
     /// Whether the tab in `pending_close_tab` has a running program. Picks the
     /// prompt text and the "Close tab and kill process" button label.
     pub pending_close_busy: bool,
@@ -1520,6 +1541,7 @@ impl AppRenderer {
             tab_overlay_return: Coordinate::General,
             pending_close_tab: None,
             close_confirm_switcher_return: None,
+            goto_return: None,
             pending_close_busy: false,
             in_history_action: false,
             settings_queue: None,
@@ -1636,7 +1658,24 @@ impl AppRenderer {
         self.attach_content(cp, cf);
         self.current_id = self.tabs[target].current_id.clone();
         self.list_index = self.current_id.last().unwrap_or(0);
+        self.restore_shared_path();
         self.restore_active_mode();
+    }
+
+    /// Point the shared settings provider at the place the tab that just became active
+    /// has in it. Every other provider is the tab's own and kept its path.
+    pub(crate) fn restore_shared_path(&mut self) {
+        let shared = self.providers.len().checked_sub(1);
+        if shared.is_none() || self.current_id.get(0) != shared {
+            return;
+        }
+        let path = self.tabs[self.active_tab].provider_path.clone();
+        if let Some(p) = self.providers.last_mut()
+            && !path.is_empty()
+            && p.current_path() != path
+        {
+            p.set_current_path(&path);
+        }
     }
 
     /// Store the active tab's mode in its snapshot, before it goes to the
@@ -2977,12 +3016,13 @@ mod tests {
     fn base_maps_every_relabelled_coordinate_and_leaves_the_rest_alone() {
         assert_eq!(Coordinate::SessionFirstCommand.base(), Coordinate::General);
         assert_eq!(Coordinate::SecondCommand.base(), Coordinate::Command);
+        assert_eq!(Coordinate::Goto.base(), Coordinate::SimpleSearch);
         // Every other variant is its own base, so `base()` can be applied at a
         // dispatch site without changing what any existing mode matches.
         for c in Coordinate::ALL {
             if matches!(
                 c,
-                Coordinate::SessionFirstCommand | Coordinate::SecondCommand
+                Coordinate::SessionFirstCommand | Coordinate::SecondCommand | Coordinate::Goto
             ) {
                 continue;
             }
@@ -3021,7 +3061,7 @@ mod tests {
             assert!(!seen.contains(&c), "{c:?} listed twice");
             seen.push(c);
         }
-        assert_eq!(Coordinate::ALL.len(), 20);
+        assert_eq!(Coordinate::ALL.len(), 21);
     }
 
     #[test]

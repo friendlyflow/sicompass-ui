@@ -340,6 +340,10 @@ fn record_search_exit_navigation(
     from_path: Option<String>,
     kind: sicompass_sdk::timeline::NavKind,
 ) {
+    // Walking about in goto mode is choosing where the new tab starts.
+    if r.coordinate == Coordinate::Goto {
+        return;
+    }
     let provider_idx = r.current_id.get(0).unwrap_or(0);
     // to_path follows the same depth gate as callers apply to from_path:
     // path tracking only matters *inside* a provider (depth >= 2). Without
@@ -1358,7 +1362,7 @@ fn announce_caret_line(r: &mut AppRenderer) {
         return;
     }
     let query = matches!(
-        r.coordinate,
+        r.coordinate.base(),
         Coordinate::SimpleSearch | Coordinate::InputSearch
     );
     let buf = active_text_buf(r);
@@ -4770,6 +4774,10 @@ pub fn handle_escape(r: &mut AppRenderer) {
         handle_escape_field(r);
         return;
     }
+    if r.coordinate == Coordinate::Goto {
+        leave_goto(r);
+        return;
+    }
     match r.coordinate.base() {
         Coordinate::Insert => {
             // Discard any per-keystroke `<input>` edit session: restore the
@@ -6438,7 +6446,7 @@ fn utf8_advance_n(buf: &str, from: usize, n: usize, limit: usize) -> usize {
 /// other text-edit modes use `input_buffer`.
 fn active_text_buf(r: &AppRenderer) -> &str {
     if matches!(
-        r.coordinate,
+        r.coordinate.base(),
         Coordinate::SimpleSearch | Coordinate::InputSearch
     ) {
         &r.search_string
@@ -6450,7 +6458,7 @@ fn active_text_buf(r: &AppRenderer) -> &str {
 /// Mutable counterpart of [`active_text_buf`].
 fn active_text_buf_mut(r: &mut AppRenderer) -> &mut String {
     if matches!(
-        r.coordinate,
+        r.coordinate.base(),
         Coordinate::SimpleSearch | Coordinate::InputSearch
     ) {
         &mut r.search_string
@@ -8873,6 +8881,9 @@ pub fn handle_search_left(r: &mut AppRenderer) {
                 sicompass_sdk::timeline::NavKind::ArrowLeft,
             );
             r.search_origin_id = r.current_id.clone();
+            if r.coordinate == Coordinate::Goto {
+                speak_back_arrow(r);
+            }
             r.needs_redraw = true;
         }
     }
@@ -8949,6 +8960,10 @@ pub fn handle_search_right(r: &mut AppRenderer) {
 ///
 /// Shared by Right at the end of the query and by Enter in launcher mode.
 fn descend_in_simple_search(r: &mut AppRenderer) -> bool {
+    let choosing = r.coordinate == Coordinate::Goto;
+    if choosing && !goto_can_enter(r) {
+        return false;
+    }
     let search_from_id = r.search_origin_id.clone();
     let path_before = if active_provider_is_filebrowser(r) && search_from_id.depth() >= 2 {
         Some(crate::provider::current_path(r).to_owned())
@@ -8977,6 +8992,9 @@ fn descend_in_simple_search(r: &mut AppRenderer) -> bool {
         .unwrap_or(0)
         .min(r.active_list_len().saturating_sub(1));
     r.scroll_offset = r.list_index as i32;
+    if choosing {
+        speak_back_arrow(r);
+    }
     r.needs_redraw = true;
     true
 }
@@ -9420,6 +9438,22 @@ pub fn handle_tab_new(r: &mut AppRenderer) {
     if !settle_mode_for_tab_action(r) {
         return;
     }
+    open_tab(r, NewTab::LikeThisOne);
+    after_tab_change(r);
+}
+
+/// Where a new tab starts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NewTab {
+    /// At the place the tab it is opened from is at.
+    LikeThisOne,
+    /// On the list of programs, at the program that tab is in.
+    Programs,
+}
+
+/// Make a new tab right of the active one, with content providers of its own, and make
+/// it the active tab. The caller builds the list, announces and saves.
+fn open_tab(r: &mut AppRenderer, start: NewTab) {
     let active = r.active_tab;
 
     // Capture the content provider names while the live set is still intact
@@ -9453,7 +9487,20 @@ pub fn handle_tab_new(r: &mut AppRenderer) {
     // directory) — "a tab like it is now", but with its own provider instances.
     let src_id = r.tabs[active].current_id.clone();
     let src_path = r.tabs[active].provider_path.clone();
-    r.rebuild_and_clamp(&src_path, src_id);
+    match start {
+        NewTab::LikeThisOne => r.rebuild_and_clamp(&src_path, src_id),
+        NewTab::Programs => {
+            // The new providers start at their root. The shared settings provider is
+            // where some tab left it, and goes back when that tab does
+            // (`restore_shared_path`).
+            if let Some(settings) = r.providers.last_mut() {
+                settings.set_current_path("/");
+            }
+            let mut id = IdArray::new();
+            id.push(src_id.get(0).unwrap_or(0));
+            r.current_id = id;
+        }
+    }
     let new_id = r.current_id.clone();
     let new_path = crate::app_state::active_provider_path(r);
 
@@ -9477,7 +9524,109 @@ pub fn handle_tab_new(r: &mut AppRenderer) {
     r.active_tab = insert_at;
     // A fresh tab starts at rest, on the list, whatever the source tab showed.
     r.restore_active_mode();
-    after_tab_change(r);
+}
+
+/// `g` (general mode): goto mode. A new tab on the list of programs, at the one you are
+/// in, to search and walk to where the tab should be. The tab it is opened from, a
+/// session running in it included, stays as it is.
+pub fn handle_goto(r: &mut AppRenderer) {
+    if !r.coordinate.is_general() || r.providers.is_empty() {
+        return;
+    }
+    open_tab(r, NewTab::Programs);
+    r.goto_return = Some(crate::app_state::GotoReturn {
+        session_view_return_id: r.session_view_return_id.take(),
+        session_view_parent_label: r.session_view_parent_label.take(),
+        session_view_row_id: r.session_view_row_id.take(),
+    });
+    r.coordinate = Coordinate::Goto;
+    r.search_in_manual = false;
+    r.search_origin_id = r.current_id.clone();
+    clear_goto_query(r);
+    list::create_list_current_layer(r);
+    r.sync_list_index_from_current_id();
+    r.scroll_offset = -1;
+    let ctx = r
+        .current_list_item()
+        .map(|it| crate::accesskit_sdl::label_to_speech(&it.label));
+    r.speak_mode_change(ctx);
+    r.caret.reset(sdl_ticks());
+    r.needs_redraw = true;
+}
+
+fn clear_goto_query(r: &mut AppRenderer) {
+    r.search_string.clear();
+    r.cursor_position = 0;
+    r.selection_anchor = None;
+}
+
+/// Whether the row goto mode is on has something inside to go into. A link does not: its
+/// page would be loaded for it.
+fn goto_can_enter(r: &AppRenderer) -> bool {
+    let Some(id) = r.current_list_item_id() else {
+        return false;
+    };
+    id.last()
+        .and_then(|i| get_ffon_at_id(&r.ffon, &id)?.get(i))
+        .is_some_and(|row| row.is_obj() && !tags::has_link(list::element_text(row)))
+}
+
+/// Enter in goto mode: the new tab is at rest inside the row, or on it when there is
+/// nothing inside. Nothing happens when the search found no row.
+pub fn handle_enter_goto(r: &mut AppRenderer) {
+    let Some(id) = r.current_list_item_id() else {
+        return;
+    };
+    let can_enter = goto_can_enter(r);
+    r.current_id = id;
+    let inside = can_enter && navigate_right_raw(r);
+    clear_goto_query(r);
+    r.goto_return = None;
+    r.previous_coordinate = Coordinate::General;
+    r.coordinate = rest_coordinate(r);
+    // Why a folder could not be read, which building the list would clear.
+    let error = std::mem::take(&mut r.error_message);
+    list::create_list_current_layer(r);
+    if r.error_message.is_empty() {
+        r.error_message = error;
+    }
+    r.sync_list_index_from_current_id();
+    r.scroll_offset = -1;
+    let parent = inside
+        .then(|| list::parent_line_text(r))
+        .filter(|parent| !parent.is_empty())
+        .map(|parent| format!("la, {parent}"));
+    r.speak_mode_change(parent);
+    r.caret.reset(sdl_ticks());
+    r.needs_redraw = true;
+    // The tab is saved from here on (`events::with_tab_sync`).
+    let path = crate::app_state::active_provider_path(r);
+    if let Some(slot) = r.tabs.get_mut(r.active_tab) {
+        slot.current_id = r.current_id.clone();
+        slot.provider_path = path;
+    }
+    persist_tabs(r);
+}
+
+/// Escape in goto mode: close the tab it opened and go back to the one before it, which
+/// is as it was. Nothing was started in the new tab, so there is nothing to confirm.
+fn leave_goto(r: &mut AppRenderer) {
+    clear_goto_query(r);
+    // The tab `g` was pressed in is the one to the left, which this makes active.
+    remove_tab(r, r.active_tab);
+    let back = r.goto_return.take().unwrap_or_default();
+    r.session_view_return_id = back.session_view_return_id;
+    r.session_view_parent_label = back.session_view_parent_label;
+    r.session_view_row_id = back.session_view_row_id;
+    list::create_list_current_layer(r);
+    r.sync_list_index_from_current_id();
+    r.scroll_offset = -1;
+    let ctx = r
+        .current_list_item()
+        .map(|it| crate::accesskit_sdl::label_to_speech(&it.label));
+    r.speak_mode_change(ctx);
+    r.caret.reset(sdl_ticks());
+    r.needs_redraw = true;
 }
 
 /// Whether any of the active tab's content providers (everything except the
@@ -9495,6 +9644,11 @@ fn active_tab_busy(r: &AppRenderer) -> bool {
 /// shell process). No-op when only one tab remains. Always asks first, busy or
 /// not: a closed tab cannot be brought back with Ctrl+Z.
 pub fn handle_tab_close(r: &mut AppRenderer) {
+    // Goto mode's tab is not kept yet, so closing it is cancelling it.
+    if r.coordinate == Coordinate::Goto {
+        leave_goto(r);
+        return;
+    }
     if r.tabs.len() <= 1 || !settle_mode_for_tab_action(r) {
         return;
     }
@@ -9627,6 +9781,7 @@ fn remove_tab(r: &mut AppRenderer, idx: usize) {
         r.attach_content(np, nf);
         r.current_id = r.tabs[a].current_id.clone();
         r.list_index = r.current_id.last().unwrap_or(0);
+        r.restore_shared_path();
         // The neighbour comes back in its own mode. When the tab switcher stays
         // open over it, that mode becomes what the switcher returns to.
         let overlay = r.coordinate;
@@ -9751,7 +9906,8 @@ pub fn handle_ctrl_tab(r: &mut AppRenderer) {
         return;
     }
     if r.coordinate != Coordinate::TabSwitcher {
-        if !settle_mode_for_tab_action(r) {
+        // Settling goto mode closes its tab.
+        if !settle_mode_for_tab_action(r) || r.tabs.len() < 2 {
             return;
         }
         // Row 0 is the new-tab button and row 1 the current tab.
@@ -9776,7 +9932,7 @@ pub fn handle_ctrl_shift_tab(r: &mut AppRenderer) {
         return;
     }
     if r.coordinate != Coordinate::TabSwitcher {
-        if !settle_mode_for_tab_action(r) {
+        if !settle_mode_for_tab_action(r) || r.tabs.len() < 2 {
             return;
         }
         // `usize::MAX` clamps to the last item in `open_tab_switcher`.
@@ -9913,6 +10069,10 @@ pub fn handle_tab_switcher_commit(r: &mut AppRenderer) {
 }
 
 fn handle_tab_select_n(r: &mut AppRenderer, n: usize) {
+    // Goto mode's tab closes first, so the numbers are those of the tabs before it.
+    if r.coordinate == Coordinate::Goto {
+        leave_goto(r);
+    }
     if n >= r.tabs.len() || n == r.active_tab || !settle_mode_for_tab_action(r) {
         return;
     }

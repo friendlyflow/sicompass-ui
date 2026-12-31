@@ -1967,6 +1967,7 @@ fn update_view(app: &mut AppState) {
             | Coordinate::SecondCommand
             | Coordinate::TabSwitcher
             | Coordinate::Paste
+            | Coordinate::Goto
             | Coordinate::Meta
             | Coordinate::InputSearch
     ) {
@@ -1989,7 +1990,7 @@ fn update_view(app: &mut AppState) {
             Coordinate::TabSwitcher => ("switch tab: ", app.renderer.input_buffer.as_str()),
             Coordinate::Paste => ("search: ", app.renderer.input_buffer.as_str()),
             Coordinate::Meta => ("search: ", app.renderer.input_buffer.as_str()),
-            // SimpleSearch and InputSearch both type into `search_string`.
+            // SimpleSearch, Goto and InputSearch type into `search_string`.
             _ => ("search: ", app.renderer.search_string.as_str()),
         };
         // Tab (SimpleSearch) and Ctrl-F (ExtendedSearch) append a result count,
@@ -2005,7 +2006,7 @@ fn update_view(app: &mut AppState) {
             }
             // The one row of an empty list is not a buffer.
             Coordinate::Paste if app.renderer.buffers.list.is_empty() => " [0 items]".to_owned(),
-            Coordinate::SimpleSearch | Coordinate::Meta | Coordinate::Paste => {
+            Coordinate::SimpleSearch | Coordinate::Goto | Coordinate::Meta | Coordinate::Paste => {
                 format!(" [{row_count} items]")
             }
             // A provider's walk may still be adding rows (`live_search`).
@@ -2031,6 +2032,7 @@ fn update_view(app: &mut AppState) {
         Coordinate::Command
         | Coordinate::SecondCommand
         | Coordinate::SimpleSearch
+        | Coordinate::Goto
         | Coordinate::Meta
         | Coordinate::Paste
         | Coordinate::InputSearch => "search: ".len(),
@@ -2442,7 +2444,7 @@ fn update_view(app: &mut AppState) {
         search_caret_x = Some(field_x + window.caret_dx);
         // Where a click puts the caret: the query only, not the count after it.
         if search_pin_len > 0 {
-            let query_len = match app.renderer.coordinate {
+            let query_len = match app.renderer.coordinate.base() {
                 Coordinate::SimpleSearch | Coordinate::InputSearch => {
                     app.renderer.search_string.len()
                 }
@@ -3669,7 +3671,7 @@ fn update_view(app: &mut AppState) {
         let sel_height = line_height as f32 - 2.0 * crate::text::TEXT_PADDING;
         let search_buf;
         let buf = if matches!(
-            app.renderer.coordinate,
+            app.renderer.coordinate.base(),
             Coordinate::SimpleSearch | Coordinate::InputSearch
         ) {
             search_buf = app.renderer.search_string.clone();
@@ -3762,6 +3764,7 @@ fn update_view(app: &mut AppState) {
                 | Coordinate::InputSearch
                 | Coordinate::TabSwitcher
                 | Coordinate::Paste
+                | Coordinate::Goto
                 | Coordinate::Meta
         ) {
             // search_y is the baseline — shift to cell top + padding

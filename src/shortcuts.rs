@@ -201,6 +201,25 @@ fn app_keys(r: &AppRenderer) -> bool {
     !r.launcher_window
 }
 
+/// In goto mode, which searches like search mode but goes to its row its own way.
+fn choosing(r: &AppRenderer) -> bool {
+    r.coordinate == Coordinate::Goto
+}
+
+fn not_choosing(r: &AppRenderer) -> bool {
+    !choosing(r)
+}
+
+/// Nothing was done yet in the tab goto mode opened, so there is nothing to undo.
+fn undo_keys(r: &AppRenderer) -> bool {
+    app_keys(r) && !choosing(r)
+}
+
+/// Goto mode opens a tab on the list of programs, so it is for something that has both.
+fn can_goto(r: &AppRenderer) -> bool {
+    app_keys(r) && !r.launcher_mode && !r.single_page && !r.pending_file_browser_open
+}
+
 fn not_at_root_and_app_keys(r: &AppRenderer) -> bool {
     not_at_root(r) && app_keys(r)
 }
@@ -1845,6 +1864,18 @@ pub static SHORTCUTS: &[Shortcut] = &[
         is_available: avail_enter_op,
         handle: handlers::handle_enter_general,
     },
+    // Goto: Enter → the new tab is there, inside the row if it has children. Before the
+    // search's Enter, which goes to the row.
+    Shortcut {
+        key: Keycode::Return,
+        key2: Some(Keycode::KpEnter),
+        ctrl: false,
+        shift: false,
+        modes: &[Coordinate::SimpleSearch],
+        label: "Enter  Go there",
+        is_available: choosing,
+        handle: handlers::handle_enter_goto,
+    },
     // Search: Enter → go to the highlighted element in General mode (never
     // activates it — a checkbox/radio is toggled by a second Enter once the
     // cursor has landed).
@@ -2714,7 +2745,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
             Coordinate::Manual,
         ],
         label: "Ctrl+F Extended search",
-        is_available: always,
+        is_available: not_choosing,
         handle: handlers::handle_ctrl_f,
     },
     // ---- Ctrl+Z / Ctrl+Shift+Z (undo / redo) ----------------------------
@@ -2735,7 +2766,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         shift: false,
         modes: UNDO_MODES_ALL,
         label: "Ctrl+Z Undo",
-        is_available: app_keys,
+        is_available: undo_keys,
         handle: handlers::handle_undo,
     },
     Shortcut {
@@ -2755,7 +2786,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         shift: true,
         modes: UNDO_MODES_ALL,
         label: "Ctrl+Shift+Z Redo",
-        is_available: app_keys,
+        is_available: undo_keys,
         handle: handlers::handle_redo,
     },
     // ---- Ctrl+U (apply staged self-update) -------------------------------
@@ -2861,6 +2892,17 @@ pub static SHORTCUTS: &[Shortcut] = &[
         label: "t      Switch tab",
         is_available: app_keys,
         handle: handlers::handle_t_tab_switcher,
+    },
+    // g (general mode): goto mode, a new tab on the list of programs.
+    Shortcut {
+        key: Keycode::G,
+        key2: None,
+        ctrl: false,
+        shift: false,
+        modes: GENERAL,
+        label: "g      Goto",
+        is_available: can_goto,
+        handle: handlers::handle_goto,
     },
     // c (general mode) — open the window-controls palette (minimize/maximize/close).
     Shortcut {

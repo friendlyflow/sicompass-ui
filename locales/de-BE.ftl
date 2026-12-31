@@ -49,6 +49,7 @@ hint-enter-execute = Enter  Ausführen
 hint-enter-open = Enter  Öffnen
 hint-enter-follow-link = Enter  Link folgen
 hint-enter-go-to-element = Enter  Zum Element
+hint-enter-go-there = Enter  Dorthin
 hint-enter-go-to-match = Enter  Zum Treffer
 
 hint-f-search = F      Suchen
@@ -94,6 +95,7 @@ hint-ctrl-shift-z-redo = Ctrl+Shift+Z Wiederholen
 hint-ctrl-t-new-tab = Ctrl+T Neuer Reiter
 hint-ctrl-tab-next-tab = Ctrl+Tab Nächst. Reiter
 hint-t-switch-tab = t      Reiter wechseln
+hint-g-goto = g      Goto
 hint-enter-switch = Enter  Wechseln
 hint-ctrl-u-install-update = Ctrl+U Update install.
 hint-ctrl-v-paste = Ctrl+V Einfügen
@@ -129,6 +131,7 @@ mode-timeline = Verlaufsmodus
 mode-manual = Anfängerhandbuchmodus
 mode-tab-switcher = Reiterwechsel-Modus
 mode-paste = Paste-Modus
+mode-goto = Goto-Modus
 mode-confirm-close-tab = Bestätigungsmodus Reiter schließen
 
 # Screen-reader announcements
@@ -245,7 +248,8 @@ manual-22 = Im-Element-Modus: Drücke Rechts auf einer Zeile mit mehreren Links,
 manual-23 = Meta-Modus: Drücke m, um jede Taste zu sehen, die auf der aktuellen Zeile funktioniert, und tippe, um sie einzugrenzen. Verlaufsmodus: Drücke z, um zu sehen, was du getan hast. Strg+Z macht rückgängig und Strg+Umschalt+Z stellt wieder her.
 manual-24 = Der Anfängerhandbuchmodus ist diese Liste. Escape bringt dich immer zurück zum allgemeinen Modus, und Tab öffnet das Handbuch wieder.
 manual-25 = Der Reiterwechsel-Modus hält mehrere Orte gleichzeitig offen. Drücke t, um den Wechsler zu öffnen und mit Enter einen zu wählen, oder Strg+T, um einen neuen Ort zu öffnen.
-manual-26 = Strg+C kopiert die aktuelle Zeile, Strg+Umschalt+C kopiert einen Link oder einen Wert, und Strg+V fügt ein. Strg+Umschalt+V zeigt die letzten 32 Dinge, die du ausgeschnitten oder kopiert hast, auch während du tippst, und Enter fügt das gewählte ein. Strg+W sagt dir, wo du bist.
-manual-27 = Maus: Ein Klick benutzt eine Zeile sofort, so wie Enter oder Rechts. Ein Klick auf die Zeile über der Liste geht zurück, und ein Rechtsklick oder ein Klick neben die Liste ist Escape. Ein Touchscreen funktioniert genauso, und das Tutorial erklärt beides.
-manual-28 = Ein Bildschirmleser liest jede Zeile, auf der du landest. Wenn du dich verirrt hast, drücke Escape oder zweimal Pos1, um oben neu zu beginnen.
-manual-29 = Öffne als Nächstes das Tutorial in der Liste der Programme. Dort kannst du jedes Element dieses Handbuchs ausprobieren. Das Einstellungsprogramm ändert die Schriftgröße und die Farben.
+manual-26 = Goto-Modus: Drücke g im allgemeinen Modus, um überallhin zu gehen, ohne deinen Platz zu verlieren. Ein neuer Reiter öffnet sich auf der Liste deiner Programme. Tippe, um sie einzugrenzen, geh mit Rechts hinein und mit Links hinaus, und drücke Enter dort, wo du sein willst. Escape schließt den neuen Reiter wieder.
+manual-27 = Strg+C kopiert die aktuelle Zeile, Strg+Umschalt+C kopiert einen Link oder einen Wert, und Strg+V fügt ein. Strg+Umschalt+V zeigt die letzten 32 Dinge, die du ausgeschnitten oder kopiert hast, auch während du tippst, und Enter fügt das gewählte ein. Strg+W sagt dir, wo du bist.
+manual-28 = Maus: Ein Klick benutzt eine Zeile sofort, so wie Enter oder Rechts. Ein Klick auf die Zeile über der Liste geht zurück, und ein Rechtsklick oder ein Klick neben die Liste ist Escape. Ein Touchscreen funktioniert genauso, und das Tutorial erklärt beides.
+manual-29 = Ein Bildschirmleser liest jede Zeile, auf der du landest. Wenn du dich verirrt hast, drücke Escape oder zweimal Pos1, um oben neu zu beginnen.
+manual-30 = Öffne als Nächstes das Tutorial in der Liste der Programme. Dort kannst du jedes Element dieses Handbuchs ausprobieren. Das Einstellungsprogramm ändert die Schriftgröße und die Farben.
