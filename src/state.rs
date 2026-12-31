@@ -584,6 +584,11 @@ pub fn walk_back(r: &mut AppRenderer) {
     }
 
     settle_before_history(r);
+    // Escape threw away the edit that was open, with its entries. When those were all
+    // there was, the edit is undone and nothing older is left.
+    if r.active_timeline().position >= r.active_timeline().entries.len() {
+        return;
+    }
 
     let entry = {
         let tl = r.active_timeline_mut();

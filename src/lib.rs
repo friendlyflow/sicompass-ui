@@ -30,6 +30,7 @@ pub mod view;
 pub mod accessibility;
 pub mod accesskit_sdl;
 pub mod boxes;
+pub mod buffers;
 pub mod canvas;
 pub mod caret;
 pub mod checkmark;
@@ -62,6 +63,8 @@ pub mod typing_echo;
 pub mod unicode_search;
 pub mod video;
 
+#[cfg(test)]
+mod buffers_tests;
 #[cfg(test)]
 mod canvas_tests;
 #[cfg(test)]

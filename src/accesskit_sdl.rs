@@ -509,7 +509,7 @@ pub(crate) fn label_to_speech(label: &str) -> String {
     // A list prefix may be followed by a timeline positioner marker ("- > x" /
     // "- · x"); announce that too. Only that: a row's own text may start with "-v".
     let content = match content.split_once(' ') {
-        Some((marker, rest)) if positioner_to_word(marker).is_some() => {
+        Some((marker, rest)) if word.is_empty() && positioner_to_word(marker).is_some() => {
             format!("{} {rest}", positioner_to_word(marker).unwrap_or_default())
         }
         _ => content.to_owned(),

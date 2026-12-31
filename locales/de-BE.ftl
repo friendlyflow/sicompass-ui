@@ -97,6 +97,10 @@ hint-t-switch-tab = t      Reiter wechseln
 hint-enter-switch = Enter  Wechseln
 hint-ctrl-u-install-update = Ctrl+U Update install.
 hint-ctrl-v-paste = Ctrl+V Einfügen
+hint-ctrl-shift-v-buffers = Ctrl+Shift+V Puffer
+hint-enter-paste = Enter  Einfügen
+hint-del-remove-buffer = Del    Puffer entfernen
+hint-ctrl-d-remove-buffer = Ctrl+D Puffer entfernen
 hint-ctrl-shift-t-close-tab = Ctrl+Shift+T Reiter schl.
 hint-ctrl-w-where-am-i = Ctrl+W Wo bin ich
 hint-del-close-tab = Del    Reiter schl.
@@ -124,6 +128,7 @@ mode-meta = Meta-Modus
 mode-timeline = Verlaufsmodus
 mode-manual = Anfängerhandbuchmodus
 mode-tab-switcher = Reiterwechsel-Modus
+mode-buffers = Puffer-Modus
 mode-confirm-close-tab = Bestätigungsmodus Reiter schließen
 
 # Screen-reader announcements
@@ -143,6 +148,11 @@ confirm-close-tab-close = Reiter schließen
 confirm-close-tab-kill = Reiter schließen und Prozess beenden
 confirm-close-tab-cancel = Abbrechen
 tab-switcher-new-tab = neuer Reiter
+# The cut and copy buffers (Ctrl+Shift+V): the one row of an empty list, the mark after
+# something that was cut, and what is said when Ctrl+V pastes nothing in this list.
+buffers-none = (keine Puffer)
+buffers-cut = (ausgeschnitten)
+buffers-ready = Bereit zum Einfügen mit Strg+V
 hint-c-controls = c      Fensterknöpfe
 hint-compose = :      Verfassen
 hint-tab-complete = Tab    Ergänzen
@@ -235,7 +245,7 @@ manual-22 = Im-Element-Modus: Drücke Rechts auf einer Zeile mit mehreren Links,
 manual-23 = Meta-Modus: Drücke m, um jede Taste zu sehen, die auf der aktuellen Zeile funktioniert, und tippe, um sie einzugrenzen. Verlaufsmodus: Drücke z, um zu sehen, was du getan hast. Strg+Z macht rückgängig und Strg+Umschalt+Z stellt wieder her.
 manual-24 = Der Anfängerhandbuchmodus ist diese Liste. Escape bringt dich immer zurück zum allgemeinen Modus, und Tab öffnet das Handbuch wieder.
 manual-25 = Der Reiterwechsel-Modus hält mehrere Orte gleichzeitig offen. Drücke t, um den Wechsler zu öffnen und mit Enter einen zu wählen, oder Strg+T, um einen neuen Ort zu öffnen.
-manual-26 = Strg+C kopiert die aktuelle Zeile, Strg+Umschalt+C kopiert einen Link oder einen Wert, und Strg+V fügt ein. Strg+W sagt dir, wo du bist.
+manual-26 = Strg+C kopiert die aktuelle Zeile, Strg+Umschalt+C kopiert einen Link oder einen Wert, und Strg+V fügt ein. Strg+Umschalt+V zeigt die letzten 32 Dinge, die du ausgeschnitten oder kopiert hast, auch während du tippst, und Enter fügt das gewählte ein. Strg+W sagt dir, wo du bist.
 manual-27 = Maus: Ein Klick benutzt eine Zeile sofort, so wie Enter oder Rechts. Ein Klick auf die Zeile über der Liste geht zurück, und ein Rechtsklick oder ein Klick neben die Liste ist Escape. Ein Touchscreen funktioniert genauso, und das Tutorial erklärt beides.
 manual-28 = Ein Bildschirmleser liest jede Zeile, auf der du landest. Wenn du dich verirrt hast, drücke Escape oder zweimal Pos1, um oben neu zu beginnen.
 manual-29 = Öffne als Nächstes das Tutorial in der Liste der Programme. Dort kannst du jedes Element dieses Handbuchs ausprobieren. Das Einstellungsprogramm ändert die Schriftgröße und die Farben.

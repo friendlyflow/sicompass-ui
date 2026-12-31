@@ -97,6 +97,10 @@ hint-t-switch-tab = t      Changer onglet
 hint-enter-switch = Enter  Changer
 hint-ctrl-u-install-update = Ctrl+U Install. MAJ
 hint-ctrl-v-paste = Ctrl+V Coller
+hint-ctrl-shift-v-buffers = Ctrl+Shift+V Tampons
+hint-enter-paste = Enter  Coller
+hint-del-remove-buffer = Del    Retirer tampon
+hint-ctrl-d-remove-buffer = Ctrl+D Retirer tampon
 hint-ctrl-shift-t-close-tab = Ctrl+Shift+T Fermer onglet
 hint-ctrl-w-where-am-i = Ctrl+W Où suis-je
 hint-del-close-tab = Del    Fermer onglet
@@ -124,6 +128,7 @@ mode-meta = mode méta
 mode-timeline = mode chronologie
 mode-manual = mode manuel du débutant
 mode-tab-switcher = mode sélecteur d'onglets
+mode-buffers = mode tampons
 mode-confirm-close-tab = mode confirmation fermeture onglet
 
 # Screen-reader announcements
@@ -143,6 +148,11 @@ confirm-close-tab-close = Fermer l'onglet
 confirm-close-tab-kill = Fermer l'onglet et arrêter le processus
 confirm-close-tab-cancel = Annuler
 tab-switcher-new-tab = nouvel onglet
+# The cut and copy buffers (Ctrl+Shift+V): the one row of an empty list, the mark after
+# something that was cut, and what is said when Ctrl+V pastes nothing in this list.
+buffers-none = (aucun tampon)
+buffers-cut = (coupé)
+buffers-ready = Prêt à coller avec Ctrl+V
 hint-c-controls = c      Contrôles fenêtre
 hint-compose = :      Rédiger
 hint-tab-complete = Tab    Compléter
@@ -235,7 +245,7 @@ manual-22 = Mode dans l'élément : appuyez sur Droite sur une ligne avec plusie
 manual-23 = Mode méta : appuyez sur m pour voir chaque touche qui marche sur la ligne où vous êtes, et tapez pour réduire la liste. Mode chronologie : appuyez sur z pour voir ce que vous avez fait. Ctrl+Z annule et Ctrl+Shift+Z rétablit.
 manual-24 = Le mode manuel du débutant est cette liste. Échap vous ramène toujours au mode général, et Tab rouvre le manuel.
 manual-25 = Le mode sélecteur d'onglets garde plusieurs endroits ouverts à la fois. Appuyez sur t pour ouvrir le sélecteur et en choisir un avec Entrée, ou sur Ctrl+T pour ouvrir un nouvel endroit.
-manual-26 = Ctrl+C copie la ligne où vous êtes, Ctrl+Shift+C copie un lien ou une valeur, et Ctrl+V colle. Ctrl+W dit où vous êtes.
+manual-26 = Ctrl+C copie la ligne où vous êtes, Ctrl+Shift+C copie un lien ou une valeur, et Ctrl+V colle. Ctrl+Shift+V montre les 32 dernières choses coupées ou copiées, aussi pendant que vous tapez, et Enter colle celle que vous choisissez. Ctrl+W dit où vous êtes.
 manual-27 = Souris : un clic utilise une ligne tout de suite, comme Entrée ou Droite. Un clic sur la ligne au-dessus de la liste revient en arrière, et un clic droit ou un clic à côté de la liste équivaut à Échap. Un écran tactile marche de la même façon, et le tutoriel explique les deux.
 manual-28 = Un lecteur d'écran lit chaque ligne où vous arrivez. Si vous êtes perdu, appuyez sur Échap, ou deux fois sur Début pour recommencer tout en haut.
 manual-29 = Ensuite, ouvrez le tutoriel dans la liste des programmes. Il vous laisse essayer chaque élément de ce manuel. Le programme des réglages change la taille du texte et les couleurs.

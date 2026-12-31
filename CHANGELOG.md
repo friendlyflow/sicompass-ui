@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Ctrl+Shift+V lists the last 32 things cut or copied, in general mode and in insert mode. Typing narrows them down, Enter pastes one the way Ctrl+V does, and Delete or Ctrl+D takes one out. Every row holds the whole text. Passwords never go in. An embedder that gives a folder (`HostHooks::buffers_dir`) has them back at the next start.
+- Two files of the same name can be cut one after the other. The second one took the place of the first.
+- Ctrl+Z in a field no longer crashes when the edit is the first thing done in the tab.
+- A tab key pressed in the list Ctrl+: opens over a chat message no longer sends the message.
+- A copied line that starts with `>` is not said as "current" in a list of buttons.
 - Ctrl+F lists what it finds under the folder it is in: a folder, everything in it, then the next folder. What it found deeper down came after all the rows that were already loaded, so in the file browser the contents of Documents were far below Documents.
 - Left inside Ctrl+F lands on the folder it came out of, also when the search had put rows above it.
 - The keys are as fast in a list of 100,000 rows as in a short one. Up, Down, Page Up, Page Down, Home and End no longer build the whole list again, only the rows near the screen are measured and drawn, and what runs every frame no longer goes through the whole tree.

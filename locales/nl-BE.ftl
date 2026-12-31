@@ -97,6 +97,10 @@ hint-t-switch-tab = t      Wissel tabblad
 hint-enter-switch = Enter  Wissel
 hint-ctrl-u-install-update = Ctrl+U Update install.
 hint-ctrl-v-paste = Ctrl+V Plakken
+hint-ctrl-shift-v-buffers = Ctrl+Shift+V Buffers
+hint-enter-paste = Enter  Plakken
+hint-del-remove-buffer = Del    Verwijder buffer
+hint-ctrl-d-remove-buffer = Ctrl+D Verwijder buffer
 hint-ctrl-shift-t-close-tab = Ctrl+Shift+T Sluit tabblad
 hint-ctrl-w-where-am-i = Ctrl+W Waar ben ik
 hint-del-close-tab = Del    Sluit tabblad
@@ -124,6 +128,7 @@ mode-meta = metamodus
 mode-timeline = tijdlijnmodus
 mode-manual = beginnershandleidingmodus
 mode-tab-switcher = tabbladwisselaarmodus
+mode-buffers = buffersmodus
 mode-confirm-close-tab = bevestigingsmodus tabblad sluiten
 
 # Screen-reader announcements
@@ -143,6 +148,11 @@ confirm-close-tab-close = Sluit tabblad
 confirm-close-tab-kill = Sluit tabblad en stop proces
 confirm-close-tab-cancel = Annuleren
 tab-switcher-new-tab = nieuw tabblad
+# The cut and copy buffers (Ctrl+Shift+V): the one row of an empty list, the mark after
+# something that was cut, and what is said when Ctrl+V pastes nothing in this list.
+buffers-none = (geen buffers)
+buffers-cut = (geknipt)
+buffers-ready = Klaar om te plakken met Ctrl+V
 hint-c-controls = c      Vensterknoppen
 hint-compose = :      Opstellen
 hint-tab-complete = Tab    Aanvullen
@@ -235,7 +245,7 @@ manual-22 = In-elementmodus: druk op Rechts op een regel met meerdere links, kno
 manual-23 = Metamodus: druk op m om elke toets te zien die werkt op de regel waar je op staat, en typ om ze te beperken. Tijdlijnmodus: druk op z om te zien wat je deed. Ctrl+Z maakt ongedaan en Ctrl+Shift+Z herhaalt.
 manual-24 = De beginnershandleidingmodus is deze lijst. Escape brengt je altijd terug naar de algemene modus, en Tab opent de handleiding weer.
 manual-25 = De tabbladwisselaarmodus houdt meerdere plekken tegelijk open. Druk op t om de wisselaar te openen en kies er een met Enter, of druk op Ctrl+T om een nieuwe plek te openen.
-manual-26 = Ctrl+C kopieert de regel waar je op staat, Ctrl+Shift+C kopieert een link of een waarde, en Ctrl+V plakt. Ctrl+W zegt waar je bent.
+manual-26 = Ctrl+C kopieert de regel waar je op staat, Ctrl+Shift+C kopieert een link of een waarde, en Ctrl+V plakt. Ctrl+Shift+V toont de laatste 32 dingen die je knipte of kopieerde, ook terwijl je typt, en Enter plakt wat je kiest. Ctrl+W zegt waar je bent.
 manual-27 = Muis: een klik gebruikt een regel meteen, zoals Enter of Rechts dat zou doen. Een klik op de regel boven de lijst gaat terug, en een rechtermuisklik of een klik naast de lijst is Escape. Een aanraakscherm werkt op dezelfde manier, en de tutorial legt beide uit.
 manual-28 = Een schermlezer leest elke regel waar je op terechtkomt. Ben je verdwaald, druk dan op Escape, of twee keer op Home om opnieuw bovenaan te beginnen.
 manual-29 = Open daarna de tutorial in de lijst met programma's. Daar kun je elk element uit deze handleiding uitproberen. Het instellingenprogramma wijzigt de lettergrootte en de kleuren.

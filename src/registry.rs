@@ -67,6 +67,12 @@ pub trait HostHooks: Send {
         None
     }
 
+    /// The folder the cut and copy buffers are kept in ([`crate::buffers`]), so they are
+    /// there at the next start. Without one they last as long as the program.
+    fn buffers_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+
     /// Remember that the window was maximised or restored.
     fn write_maximized(&self, _maximized: bool) {}
 

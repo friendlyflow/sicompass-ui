@@ -667,6 +667,10 @@ pub fn create_list_current_layer(renderer: &mut AppRenderer) {
             build_tab_switcher_list(renderer);
             return;
         }
+        Coordinate::Buffers => {
+            build_buffers_list(renderer);
+            return;
+        }
         Coordinate::Scroll | Coordinate::ScrollSearch => {
             create_list_scroll(renderer);
             return;
@@ -1940,6 +1944,36 @@ fn build_tab_switcher_list(renderer: &mut AppRenderer) {
             }
         }))
         .collect();
+}
+
+/// Build the list of cut and copy buffers for `Coordinate::Buffers`, newest first.
+///
+/// A row's `id` is its place in [`crate::buffers::Buffers::list`]. Its label is made as
+/// text and not from a tagged row, so a tag in something copied is only text. With
+/// nothing copied yet there is one row, with an empty `id`.
+fn build_buffers_list(renderer: &mut AppRenderer) {
+    let row = |id: IdArray, label: String| RenderListItem {
+        id,
+        label,
+        data: None,
+        nav_path: None,
+        ext_prefix: None,
+    };
+    renderer.total_list = if renderer.buffers.list.is_empty() {
+        vec![row(IdArray::new(), format!("- {}", tr("buffers-none")))]
+    } else {
+        renderer
+            .buffers
+            .list
+            .iter()
+            .enumerate()
+            .map(|(i, buffer)| {
+                let mut id = IdArray::new();
+                id.push(i);
+                row(id, buffer.label())
+            })
+            .collect()
+    };
 }
 
 /// Per-provider context passed to `timeline_entry_label` so it can pick the

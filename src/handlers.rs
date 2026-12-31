@@ -38,6 +38,7 @@ pub(crate) fn list_row_is_cursor_id(r: &AppRenderer) -> bool {
                 | Coordinate::TimelineView
                 | Coordinate::Manual
                 | Coordinate::ConfirmCloseTab
+                | Coordinate::Buffers
                 | Coordinate::TabSwitcher
         )
 }
@@ -78,6 +79,7 @@ pub fn handle_up(r: &mut AppRenderer) {
         | Coordinate::Manual
         | Coordinate::TimelineView
         | Coordinate::ConfirmCloseTab
+        | Coordinate::Buffers
         | Coordinate::TabSwitcher => {
             r.error_message.clear();
             if r.list_index > 0 {
@@ -136,6 +138,7 @@ pub fn handle_down(r: &mut AppRenderer) {
         | Coordinate::Manual
         | Coordinate::TimelineView
         | Coordinate::ConfirmCloseTab
+        | Coordinate::Buffers
         | Coordinate::TabSwitcher => {
             r.error_message.clear();
             let max_index = r.active_list_len().saturating_sub(1);
@@ -1237,6 +1240,7 @@ fn page(r: &mut AppRenderer, down: bool) {
         | Coordinate::Manual
         | Coordinate::Meta
         | Coordinate::TimelineView
+        | Coordinate::Buffers
         | Coordinate::TabSwitcher
         | Coordinate::ConfirmCloseTab => {
             r.error_message.clear();
@@ -1417,6 +1421,7 @@ fn whole_end(r: &mut AppRenderer, last: bool) {
         | Coordinate::Manual
         | Coordinate::Meta
         | Coordinate::TimelineView
+        | Coordinate::Buffers
         | Coordinate::TabSwitcher
         | Coordinate::ConfirmCloseTab => list_end(r, last),
         _ => {}
@@ -1443,6 +1448,7 @@ fn list_end(r: &mut AppRenderer, last: bool) {
                 | Coordinate::TimelineView
                 | Coordinate::Manual
                 | Coordinate::ConfirmCloseTab
+                | Coordinate::Buffers
                 | Coordinate::TabSwitcher
         ) {
             r.sync_current_id_from_list();
@@ -1464,6 +1470,7 @@ pub fn handle_i(r: &mut AppRenderer) {
     if on_add_placeholder(r) && refuse_new_row(r) {
         return;
     }
+    clear_buffer_ready(r);
     // Stashed rather than assumed to be General: inside a terminal shell or a
     // claude session the at-rest coordinate is one of the colon-command
     // relabellings, and Escape has to land back on the one we came from.
@@ -1492,6 +1499,7 @@ pub fn handle_a(r: &mut AppRenderer) {
     if on_add_placeholder(r) && refuse_new_row(r) {
         return;
     }
+    clear_buffer_ready(r);
     // Stashed rather than assumed to be General: inside a terminal shell or a
     // claude session the at-rest coordinate is one of the colon-command
     // relabellings, and Escape has to land back on the one we came from.
@@ -1734,7 +1742,7 @@ pub fn handle_shift_tab_insert(r: &mut AppRenderer) {
 /// it (see [`handle_enter_field`]). Refused in a password field, and when there
 /// is nothing to list.
 pub fn handle_ctrl_colon_insert(r: &mut AppRenderer) {
-    use crate::app_state::{FieldRow, FieldStash};
+    use crate::app_state::FieldRow;
     if r.coordinate != Coordinate::Insert || r.input_is_password {
         return;
     }
@@ -1824,18 +1832,7 @@ pub fn handle_ctrl_colon_insert(r: &mut AppRenderer) {
         return;
     }
 
-    r.field_stash = Some(FieldStash {
-        input_buffer: std::mem::take(&mut r.input_buffer),
-        cursor_position: r.cursor_position,
-        selection_anchor: r.selection_anchor.take(),
-        current_id: r.current_id.clone(),
-        list_index: r.list_index,
-        scroll_offset: r.scroll_offset,
-        previous_coordinate: r.previous_coordinate,
-        rows,
-        kinds,
-    });
-    r.previous_coordinate = Coordinate::Insert;
+    stash_field(r, rows, kinds);
     r.coordinate = Coordinate::Command;
     r.current_command = CommandPhase::Field;
     r.provider_command_name.clear();
@@ -1848,6 +1845,27 @@ pub fn handle_ctrl_colon_insert(r: &mut AppRenderer) {
     r.speak_mode_change(ctx);
     r.caret.reset(sdl_ticks());
     r.needs_redraw = true;
+}
+
+/// Keep the open field aside while a list is up over it, with that list's own rows if it
+/// has any. [`restore_field`] puts it back.
+fn stash_field(
+    r: &mut AppRenderer,
+    rows: Vec<crate::app_state::RenderListItem>,
+    kinds: Vec<crate::app_state::FieldRow>,
+) {
+    r.field_stash = Some(crate::app_state::FieldStash {
+        input_buffer: std::mem::take(&mut r.input_buffer),
+        cursor_position: r.cursor_position,
+        selection_anchor: r.selection_anchor.take(),
+        current_id: r.current_id.clone(),
+        list_index: r.list_index,
+        scroll_offset: r.scroll_offset,
+        previous_coordinate: r.previous_coordinate,
+        rows,
+        kinds,
+    });
+    r.previous_coordinate = Coordinate::Insert;
 }
 
 /// The field being edited, as a provider is shown it: its text, caret and
@@ -1887,7 +1905,7 @@ fn field_has_command_palette(r: &AppRenderer) -> bool {
             .any(|c| c == sicompass_sdk::plugin_abi::COMPOSE_COMMAND)
 }
 
-/// Put the field back the way Ctrl+: found it, in Insert. `None` when no field
+/// Put the field back the way Ctrl+: or Ctrl+Shift+V found it, in Insert. `None` when no field
 /// layer was open.
 fn restore_field(r: &mut AppRenderer) -> Option<(Vec<crate::app_state::FieldRow>, usize)> {
     let stash = r.field_stash.take()?;
@@ -1921,7 +1939,7 @@ fn field_pick(r: &AppRenderer) -> Option<usize> {
     r.filtered_list_indices.get(r.list_index).copied()
 }
 
-/// Escape in the field layer: the field as it was, still being edited.
+/// Escape in a list opened from a field: the field as it was, still being edited.
 pub fn handle_escape_field(r: &mut AppRenderer) {
     if restore_field(r).is_none() {
         return;
@@ -4922,6 +4940,16 @@ pub fn handle_escape(r: &mut AppRenderer) {
             r.needs_redraw = true;
             return;
         }
+        Coordinate::Buffers => {
+            // Out of a field, the field as it was. Out of a list, the list.
+            if r.field_stash.is_some() {
+                handle_escape_field(r);
+            } else {
+                close_buffers(r);
+                r.speak_mode_change(None);
+            }
+            return;
+        }
         Coordinate::TimelineView => {
             r.coordinate = r.previous_coordinate;
             r.speak_mode_change(None);
@@ -5089,7 +5117,7 @@ pub fn handle_input(r: &mut AppRenderer, text: &str) {
             }
             r.needs_redraw = true;
         }
-        Coordinate::TabSwitcher | Coordinate::Meta => {
+        Coordinate::TabSwitcher | Coordinate::Buffers | Coordinate::Meta => {
             // Type-to-filter the MRU tab list by name, or meta mode's hints. `create_list_current_layer`
             // rebuilds the tab buttons; `populate_list_current_layer` fuzzy-filters
             // them into `filtered_list_indices`.
@@ -5228,6 +5256,7 @@ pub fn handle_backspace(r: &mut AppRenderer) {
         | Coordinate::Insert
         | Coordinate::ScrollSearch
         | Coordinate::ExtendedSearch
+        | Coordinate::Buffers
         | Coordinate::TabSwitcher
         | Coordinate::Meta => {
             let buffer_changed = if has_selection(r) {
@@ -5239,6 +5268,7 @@ pub fn handle_backspace(r: &mut AppRenderer) {
                     r.coordinate,
                     Coordinate::Command
                         | Coordinate::ExtendedSearch
+                        | Coordinate::Buffers
                         | Coordinate::TabSwitcher
                         | Coordinate::Meta
                 ) {
@@ -5272,6 +5302,7 @@ pub fn handle_backspace(r: &mut AppRenderer) {
                     r.coordinate,
                     Coordinate::Command
                         | Coordinate::ExtendedSearch
+                        | Coordinate::Buffers
                         | Coordinate::TabSwitcher
                         | Coordinate::Meta
                 ) {
@@ -5528,8 +5559,15 @@ pub fn handle_file_copy(r: &mut AppRenderer) {
     if name.is_empty() {
         return;
     }
-    r.file_clipboard_path = format!("{current_path}/{name}");
+    let path = format!("{current_path}/{name}");
+    r.file_clipboard_path = path.clone();
     r.file_clipboard_is_cut = false;
+    if r.current_id.depth() > 1 {
+        crate::buffers::record_file(r, &name, &path, &path, false);
+    } else {
+        // The file browser itself, in the list of programs, is no file.
+        crate::buffers::record_text(r, &name, false);
+    }
     r.needs_redraw = true;
 }
 
@@ -5557,28 +5595,27 @@ pub fn handle_file_cut(r: &mut AppRenderer) {
         return;
     }
 
-    // Resolve clipboard cache dir
-    let cache_dir = {
-        // `temp_dir()` rather than a literal "/tmp": that path does not exist
-        // on Windows, and a fixed fallback would be shared by every instance.
-        let base = sicompass_sdk::platform::app_cache_dir()
-            .unwrap_or_else(|| std::env::temp_dir().join(sicompass_sdk::platform::app_dir_name()));
-        let dir = base.join("clipboard");
-        let _ = std::fs::create_dir_all(&dir);
-        dir.to_string_lossy().into_owned()
+    let Some(cut_folder) = crate::buffers::new_cut_folder(r) else {
+        r.error_message = "Cut: failed to copy file to clipboard cache".to_owned();
+        return;
     };
+    let cache_dir = cut_folder.to_string_lossy().into_owned();
 
     if !crate::provider::copy_item(r, &current_path, &name, &cache_dir, &name) {
         r.error_message = "Cut: failed to copy file to clipboard cache".to_owned();
+        let _ = std::fs::remove_dir_all(&cut_folder);
         return;
     }
     if !crate::provider::delete_item_by_name(r, &name) {
         r.error_message = "Cut: failed to delete original file".to_owned();
+        let _ = std::fs::remove_dir_all(&cut_folder);
         return;
     }
 
     r.file_clipboard_path = format!("{cache_dir}/{name}");
     r.file_clipboard_is_cut = true;
+    let file = r.file_clipboard_path.clone();
+    crate::buffers::record_file(r, &name, &format!("{current_path}/{name}"), &file, true);
 
     crate::state::update_state(r, Task::Delete, History::None);
     r.list_index = r.current_id.last().unwrap_or(0);
@@ -6570,6 +6607,7 @@ pub fn handle_home(r: &mut AppRenderer) {
         Coordinate::Manual
         | Coordinate::Meta
         | Coordinate::TimelineView
+        | Coordinate::Buffers
         | Coordinate::TabSwitcher
         | Coordinate::ConfirmCloseTab => list_end(r, false),
         // The first target on the line the selected one is drawn on: the start
@@ -6637,6 +6675,7 @@ pub fn handle_end(r: &mut AppRenderer) {
         Coordinate::Manual
         | Coordinate::Meta
         | Coordinate::TimelineView
+        | Coordinate::Buffers
         | Coordinate::TabSwitcher
         | Coordinate::ConfirmCloseTab => list_end(r, true),
         Coordinate::InElement => crate::in_element::go_to_line_end(r, true),
@@ -7032,7 +7071,7 @@ fn maybe_update_search(r: &mut AppRenderer) {
             list::refilter_command(r);
         }
         Coordinate::SimpleSearch => list::search_current_layer(r),
-        Coordinate::TabSwitcher | Coordinate::Meta => {
+        Coordinate::TabSwitcher | Coordinate::Buffers | Coordinate::Meta => {
             let s = r.input_buffer.clone();
             list::create_list_current_layer(r);
             list::populate_list_current_layer(r, &s);
@@ -7163,6 +7202,12 @@ fn copy_focused_line(r: &mut AppRenderer) {
         .to_owned();
     if !text.is_empty() {
         sdl_set_clipboard(&text);
+        // In a search the row can be a password, shown as asterisks.
+        let password = r.coordinate != Coordinate::Manual
+            && focused_element_raw(r).is_some_and(|raw| tags::has_password(&raw));
+        if !password {
+            crate::buffers::record_text(r, &text, false);
+        }
     }
     r.needs_redraw = true;
 }
@@ -7564,7 +7609,9 @@ pub fn handle_ctrl_x(r: &mut AppRenderer) {
             return;
         }
         if let Some((start, end)) = selection_range(r) {
-            sdl_set_clipboard(&active_text_buf(r)[start..end]);
+            let text = active_text_buf(r)[start..end].to_owned();
+            sdl_set_clipboard(&text);
+            crate::buffers::record_text(r, &text, true);
         }
         delete_selection(r);
         r.caret.reset(sdl_ticks());
@@ -7584,6 +7631,9 @@ pub fn handle_ctrl_x(r: &mut AppRenderer) {
         if let Some(slice) = get_ffon_at_id(&r.ffon, &r.current_id) {
             r.clipboard = slice.get(idx).cloned();
         }
+        if let Some(elem) = r.clipboard.clone() {
+            crate::buffers::record_row(r, &elem, true);
+        }
         handle_delete_body_element(r);
         return;
     }
@@ -7594,6 +7644,9 @@ pub fn handle_ctrl_x(r: &mut AppRenderer) {
             && let Some(idx) = item.id.last()
         {
             r.clipboard = slice.get(idx).cloned();
+            if let Some(elem) = r.clipboard.clone() {
+                crate::buffers::record_row(r, &elem, true);
+            }
         }
         crate::state::update_state(r, Task::Cut, History::None);
         r.needs_redraw = true;
@@ -7645,6 +7698,47 @@ pub(crate) fn copy_underlying_value(raw: &str) -> String {
         .unwrap_or_else(|| copy_display_text(raw))
 }
 
+/// Put a row on the system clipboard. For an `<image>`, offer the actual picture
+/// bytes (so it pastes into Word / LibreOffice as an image); for everything else,
+/// the display text.
+pub(crate) fn put_row_on_clipboard(r: &mut AppRenderer, raw: &str) {
+    let mut copied_image = false;
+    if let Some(path) = tags::extract_image(raw) {
+        match load_clipboard_image(&path).and_then(|img| {
+            let png = encode_image(&img, ::image::ImageFormat::Png)?;
+            let bmp = encode_image(&img, ::image::ImageFormat::Bmp)?;
+            Ok((png, bmp))
+        }) {
+            Ok((png, bmp)) => {
+                // Carry the text around the image too: rich HTML (image
+                // embedded) for image-aware apps, plain prefix+suffix for
+                // text targets. When there IS surrounding text, omit the bare
+                // image flavors so word processors use the HTML (text+image)
+                // instead of pasting just the picture.
+                let (prefix, suffix) = image_prefix_suffix(raw);
+                let html = build_image_html(&prefix, &png, &suffix);
+                let plain = format!("{prefix}{suffix}");
+                let image_flavors = if prefix.is_empty() && suffix.is_empty() {
+                    Some((png, bmp))
+                } else {
+                    None
+                };
+                copied_image = sdl_set_clipboard_image(html.into_bytes(), image_flavors, plain);
+            }
+            Err(e) => {
+                r.error_message = format!("could not copy image: {e}");
+            }
+        }
+    }
+    if !copied_image {
+        // Plain text (also the fallback when an image fails to load).
+        let display = copy_display_text(raw);
+        if !display.is_empty() {
+            sdl_set_clipboard(&display);
+        }
+    }
+}
+
 /// Ctrl+C — copy selected text (insert modes) or, in General mode, the focused
 /// element's display text to the system clipboard (all providers). Also preserves
 /// the filebrowser file-copy and compose/structural internal-clipboard behaviors.
@@ -7665,7 +7759,9 @@ pub fn handle_ctrl_c(r: &mut AppRenderer) {
             return;
         }
         if let Some((start, end)) = selection_range(r) {
-            sdl_set_clipboard(&active_text_buf(r)[start..end]);
+            let text = active_text_buf(r)[start..end].to_owned();
+            sdl_set_clipboard(&text);
+            crate::buffers::record_text(r, &text, false);
         }
         r.needs_redraw = true;
         return;
@@ -7676,49 +7772,12 @@ pub fn handle_ctrl_c(r: &mut AppRenderer) {
 
     let focused = focused_list_element(r);
 
-    // Universal: copy the focused element to the system clipboard. For an
-    // `<image>`, offer the actual picture bytes (so it pastes into Word /
-    // LibreOffice as an image); for everything else, the display text.
     if let Some(elem) = &focused {
         let raw = match elem {
             FfonElement::Str(s) => s.as_str(),
             FfonElement::Obj(o) => o.key.as_str(),
         };
-        let mut copied_image = false;
-        if let Some(path) = tags::extract_image(raw) {
-            match load_clipboard_image(&path).and_then(|img| {
-                let png = encode_image(&img, ::image::ImageFormat::Png)?;
-                let bmp = encode_image(&img, ::image::ImageFormat::Bmp)?;
-                Ok((png, bmp))
-            }) {
-                Ok((png, bmp)) => {
-                    // Carry the text around the image too: rich HTML (image
-                    // embedded) for image-aware apps, plain prefix+suffix for
-                    // text targets. When there IS surrounding text, omit the bare
-                    // image flavors so word processors use the HTML (text+image)
-                    // instead of pasting just the picture.
-                    let (prefix, suffix) = image_prefix_suffix(raw);
-                    let html = build_image_html(&prefix, &png, &suffix);
-                    let plain = format!("{prefix}{suffix}");
-                    let image_flavors = if prefix.is_empty() && suffix.is_empty() {
-                        Some((png, bmp))
-                    } else {
-                        None
-                    };
-                    copied_image = sdl_set_clipboard_image(html.into_bytes(), image_flavors, plain);
-                }
-                Err(e) => {
-                    r.error_message = format!("could not copy image: {e}");
-                }
-            }
-        }
-        if !copied_image {
-            // Plain text (also the fallback when an image fails to load).
-            let display = copy_display_text(raw);
-            if !display.is_empty() {
-                sdl_set_clipboard(&display);
-            }
-        }
+        put_row_on_clipboard(r, raw);
     }
 
     // File browser: also record filesystem copy path (preserves file paste).
@@ -7728,8 +7787,9 @@ pub fn handle_ctrl_c(r: &mut AppRenderer) {
     }
     // Compose body / generic structural: also keep the focused element in the
     // internal clipboard (preserves structural paste).
-    if focused.is_some() {
-        r.clipboard = focused;
+    if let Some(elem) = focused {
+        crate::buffers::record_row(r, &elem, false);
+        r.clipboard = Some(elem);
     }
     r.needs_redraw = true;
 }
@@ -7746,6 +7806,9 @@ pub fn handle_ctrl_shift_c(r: &mut AppRenderer) {
     let value = copy_underlying_value(&raw);
     if !value.is_empty() {
         sdl_set_clipboard(&value);
+        if !tags::has_password(&raw) {
+            crate::buffers::record_text(r, &value, false);
+        }
     }
     r.needs_redraw = true;
 }
@@ -7783,14 +7846,7 @@ pub fn handle_ctrl_v(r: &mut AppRenderer) {
     }
     // Compose body: paste internal clipboard element via commit_edit
     if r.coordinate.is_general() && crate::provider::is_in_email_compose_body(r) {
-        use sicompass_sdk::ffon::FfonElement;
-        use sicompass_sdk::tags;
-        let elem = r.clipboard.clone();
-        let new_content = match &elem {
-            Some(FfonElement::Str(s)) => tags::extract_input(s).unwrap_or_default(),
-            Some(FfonElement::Obj(o)) => format!("{}:", o.key),
-            None => return,
-        };
+        let new_content = compose_body_text(r.clipboard.as_ref());
         if new_content.is_empty() {
             return;
         }
@@ -7818,6 +7874,137 @@ pub fn handle_ctrl_v(r: &mut AppRenderer) {
         crate::state::update_state(r, Task::Paste, History::None);
         r.needs_redraw = true;
     }
+}
+
+/// What Ctrl+V writes in a mail body for a copied row. Empty when there is nothing.
+fn compose_body_text(elem: Option<&FfonElement>) -> String {
+    match elem {
+        Some(FfonElement::Str(s)) => tags::extract_input(s).unwrap_or_default(),
+        Some(FfonElement::Obj(o)) => format!("{}:", o.key),
+        None => String::new(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The cut and copy buffers (Ctrl+Shift+V)
+// ---------------------------------------------------------------------------
+
+/// Ctrl+Shift+V: the list of the last cuts and copies, newest first and narrowed down by
+/// typing. From a field, the field is kept aside the way Ctrl+: keeps it, and refused in a
+/// password field like there.
+pub fn handle_ctrl_shift_v(r: &mut AppRenderer) {
+    if r.coordinate == Coordinate::Insert {
+        if r.input_is_password {
+            return;
+        }
+        crate::buffers::load(r);
+        stash_field(r, Vec::new(), Vec::new());
+    } else if r.coordinate.is_general() {
+        crate::buffers::load(r);
+        r.previous_coordinate = r.coordinate;
+    } else {
+        return;
+    }
+    r.coordinate = Coordinate::Buffers;
+    r.input_buffer.clear();
+    r.cursor_position = 0;
+    r.scroll_offset = 0;
+    r.fuzzy_match_positions.clear();
+    list::create_list_current_layer(r);
+    r.list_index = 0;
+    let ctx = r
+        .current_list_item()
+        .map(|it| crate::accesskit_sdl::label_to_speech(&it.label));
+    r.speak_mode_change(ctx);
+    r.caret.reset(sdl_ticks());
+    r.needs_redraw = true;
+}
+
+/// Back to the list the buffers were opened over. Says nothing.
+fn close_buffers(r: &mut AppRenderer) {
+    r.coordinate = r.previous_coordinate;
+    r.input_buffer.clear();
+    r.cursor_position = 0;
+    list::create_list_current_layer(r);
+    r.list_index = r.current_id.last().unwrap_or(0);
+    r.scroll_offset = 0;
+    r.caret.reset(sdl_ticks());
+    r.needs_redraw = true;
+}
+
+/// Enter in the buffers: paste the highlighted one, as Ctrl+V does with what was copied
+/// last. In a field its text goes in at the caret. In a list Ctrl+V itself runs, so where
+/// that pastes nothing this does not either, and says the buffer is ready for it.
+pub fn handle_enter_buffers(r: &mut AppRenderer) {
+    let picked = r.current_list_item().and_then(|it| it.id.last());
+    let Some(idx) = picked else {
+        // Nothing copied yet, or nothing found.
+        handle_escape(r);
+        return;
+    };
+    if restore_field(r).is_some() {
+        let Some(buffer) = crate::buffers::make_current(r, idx) else {
+            return;
+        };
+        if has_selection(r) {
+            delete_selection(r);
+        }
+        insert_pasted_text(r, &buffer.text);
+        return;
+    }
+    close_buffers(r);
+    let Some(buffer) = crate::buffers::make_current(r, idx) else {
+        return;
+    };
+    let fits = if active_provider_is_filebrowser(r) {
+        buffer.file.is_some()
+    } else if crate::provider::is_in_email_compose_body(r) {
+        !compose_body_text(buffer.element.as_ref()).is_empty()
+    } else {
+        buffer.element.is_some()
+    };
+    let pasted =
+        fits && crate::shortcuts::dispatch_table(r, sdl3::keyboard::Keycode::V, true, false);
+    if pasted {
+        let ctx = r
+            .current_list_item()
+            .map(|it| crate::accesskit_sdl::label_to_speech(&it.label));
+        r.speak_mode_change(ctx);
+    } else {
+        // Spoken from the header, like every message there.
+        r.error_message = buffer_ready_message();
+    }
+    r.needs_redraw = true;
+}
+
+fn buffer_ready_message() -> String {
+    localized("buffers-ready", "Ready to paste with Ctrl+V")
+}
+
+/// The message above has done its work once a field is open. Left standing it would read
+/// as the reason a program gives for refusing the edit.
+fn clear_buffer_ready(r: &mut AppRenderer) {
+    if !r.error_message.is_empty() && r.error_message == buffer_ready_message() {
+        r.error_message.clear();
+    }
+}
+
+/// Delete / Ctrl+D in the buffers: take the highlighted one out, on disk too. The
+/// highlight stays where it is, on the next one down.
+pub fn handle_buffers_delete(r: &mut AppRenderer) {
+    let Some(idx) = r.current_list_item().and_then(|it| it.id.last()) else {
+        return;
+    };
+    let row = r.list_index;
+    crate::buffers::remove(r, idx);
+    list::create_list_current_layer(r);
+    if !r.input_buffer.is_empty() {
+        let filter = r.input_buffer.clone();
+        list::populate_list_current_layer(r, &filter);
+    }
+    r.list_index = row.min(r.active_list_len().saturating_sub(1));
+    r.speak_current_element();
+    r.needs_redraw = true;
 }
 
 // ---------------------------------------------------------------------------
@@ -9463,10 +9650,12 @@ fn remove_tab(r: &mut AppRenderer, idx: usize) {
 /// - Every other mode (searches, scroll, command palette, meta, timeline) runs
 ///   its own Escape, so each keeps exactly one way out.
 pub fn settle_mode_for_tab_action(r: &mut AppRenderer) -> bool {
-    let editing = matches!(
-        r.coordinate.base(),
-        Coordinate::Insert | Coordinate::Normal | Coordinate::Visual | Coordinate::InputSearch
-    );
+    // A list opened from a field goes back to it first, and the field is then committed.
+    let editing = r.field_stash.is_some()
+        || matches!(
+            r.coordinate.base(),
+            Coordinate::Insert | Coordinate::Normal | Coordinate::Visual | Coordinate::InputSearch
+        );
     if editing && commit_would_send(r) {
         return false;
     }
@@ -15172,6 +15361,7 @@ mod tests {
             Coordinate::Meta,
             Coordinate::TimelineView,
             Coordinate::TabSwitcher,
+            Coordinate::Buffers,
             Coordinate::ConfirmCloseTab,
         ] {
             let mut r = drawn_ten(mode);

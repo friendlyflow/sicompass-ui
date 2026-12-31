@@ -55,6 +55,7 @@ const NAV_UP_DOWN: &[Coordinate] = &[
     Coordinate::Manual,
     Coordinate::ConfirmCloseTab,
     Coordinate::TabSwitcher,
+    Coordinate::Buffers,
 ];
 
 // Modes where PgUp/PgDn move a screen (`handlers::page`): every mode with a
@@ -76,6 +77,7 @@ const PAGE_MODES: &[Coordinate] = &[
     Coordinate::Manual,
     Coordinate::ConfirmCloseTab,
     Coordinate::TabSwitcher,
+    Coordinate::Buffers,
 ];
 
 // Every base mode (`Coordinate::base()` folds the colon-command family into
@@ -99,6 +101,7 @@ const ALL_MODES: &[Coordinate] = &[
     Coordinate::Manual,
     Coordinate::ConfirmCloseTab,
     Coordinate::TabSwitcher,
+    Coordinate::Buffers,
 ];
 
 // Tab management (Ctrl+T, Ctrl+Shift+T, Ctrl+1..9): every mode except the two
@@ -119,6 +122,7 @@ const TAB_MODES: &[Coordinate] = &[
     Coordinate::Dashboard,
     Coordinate::Meta,
     Coordinate::TimelineView,
+    Coordinate::Buffers,
 ];
 
 // Ctrl+Tab / Ctrl+Shift+Tab: `TAB_MODES` plus the switcher they open, so repeated
@@ -138,6 +142,7 @@ const TAB_CYCLE_MODES: &[Coordinate] = &[
     Coordinate::Meta,
     Coordinate::TimelineView,
     Coordinate::TabSwitcher,
+    Coordinate::Buffers,
 ];
 
 // Modes where Undo/Redo are active
@@ -901,6 +906,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
             Coordinate::Dashboard,
             Coordinate::ConfirmCloseTab,
             Coordinate::TabSwitcher,
+            Coordinate::Buffers,
         ],
         label: "Esc    Back",
         is_available: not_at_root_unless_escape_dismisses,
@@ -928,6 +934,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
             Coordinate::Dashboard,
             Coordinate::ConfirmCloseTab,
             Coordinate::TabSwitcher,
+            Coordinate::Buffers,
         ],
         label: "",
         is_available: always,
@@ -1305,6 +1312,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
             Coordinate::Meta,
             Coordinate::TimelineView,
             Coordinate::TabSwitcher,
+            Coordinate::Buffers,
             Coordinate::ConfirmCloseTab,
         ],
         label: "",
@@ -1352,6 +1360,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
             Coordinate::Meta,
             Coordinate::TimelineView,
             Coordinate::TabSwitcher,
+            Coordinate::Buffers,
             Coordinate::ConfirmCloseTab,
         ],
         label: "",
@@ -1434,6 +1443,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
             Coordinate::Meta,
             Coordinate::TimelineView,
             Coordinate::TabSwitcher,
+            Coordinate::Buffers,
             Coordinate::ConfirmCloseTab,
         ],
         label: "",
@@ -1453,6 +1463,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
             Coordinate::Meta,
             Coordinate::TimelineView,
             Coordinate::TabSwitcher,
+            Coordinate::Buffers,
             Coordinate::ConfirmCloseTab,
         ],
         label: "",
@@ -1672,6 +1683,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
             Coordinate::ScrollSearch,
             Coordinate::InputSearch,
             Coordinate::TabSwitcher,
+            Coordinate::Buffers,
             Coordinate::Meta,
         ],
         label: "Ctrl+Bspc Delete word",
@@ -1722,6 +1734,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
             Coordinate::ScrollSearch,
             Coordinate::InputSearch,
             Coordinate::TabSwitcher,
+            Coordinate::Buffers,
             Coordinate::Meta,
         ],
         label: "Bspc   Backspace",
@@ -1933,6 +1946,38 @@ pub static SHORTCUTS: &[Shortcut] = &[
         label: "Ctrl+D Close tab",
         is_available: more_than_one_tab,
         handle: handlers::handle_tab_switcher_delete,
+    },
+    // The cut and copy buffers: Enter → paste the highlighted one
+    Shortcut {
+        key: Keycode::Return,
+        key2: Some(Keycode::KpEnter),
+        ctrl: false,
+        shift: false,
+        modes: &[Coordinate::Buffers],
+        label: "Enter  Paste",
+        is_available: always,
+        handle: handlers::handle_enter_buffers,
+    },
+    // Delete / Ctrl+D → take it out of the list, for good
+    Shortcut {
+        key: Keycode::Delete,
+        key2: None,
+        ctrl: false,
+        shift: false,
+        modes: &[Coordinate::Buffers],
+        label: "Del    Remove buffer",
+        is_available: always,
+        handle: handlers::handle_buffers_delete,
+    },
+    Shortcut {
+        key: Keycode::D,
+        key2: None,
+        ctrl: true,
+        shift: false,
+        modes: &[Coordinate::Buffers],
+        label: "Ctrl+D Remove buffer",
+        is_available: always,
+        handle: handlers::handle_buffers_delete,
     },
     // Insert modes: Ctrl+Return → newline
     Shortcut {
@@ -2637,6 +2682,18 @@ pub static SHORTCUTS: &[Shortcut] = &[
         is_available: always,
         handle: handlers::handle_ctrl_v,
     },
+    // The cut and copy buffers. A dashboard keeps the key for its program, see
+    // `dispatch_key`.
+    Shortcut {
+        key: Keycode::V,
+        key2: None,
+        ctrl: true,
+        shift: true,
+        modes: &[Coordinate::General, Coordinate::Insert],
+        label: "Ctrl+Shift+V Buffers",
+        is_available: crate::buffers::available,
+        handle: handlers::handle_ctrl_shift_v,
+    },
     // ---- Ctrl+F (extended search) ----------------------------------------
     Shortcut {
         key: Keycode::F,
@@ -3209,7 +3266,7 @@ fn launcher_key_allowed(k: Keycode, ctrl: bool) -> bool {
 
 /// Run the first `SHORTCUTS` row matching the key, modifiers and current mode.
 /// Returns whether one ran.
-fn dispatch_table(r: &mut AppRenderer, k: Keycode, ctrl: bool, shift: bool) -> bool {
+pub(crate) fn dispatch_table(r: &mut AppRenderer, k: Keycode, ctrl: bool, shift: bool) -> bool {
     for s in SHORTCUTS {
         if s.ctrl != ctrl || s.shift != shift {
             continue;

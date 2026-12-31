@@ -283,6 +283,9 @@ pub enum Coordinate {
     /// key (sticky: Enter confirms, Escape cancels) or by held Ctrl+Tab /
     /// Ctrl+Shift+Tab (releasing Ctrl commits, see `tab_switcher_held`).
     TabSwitcher,
+    /// The last cuts and copies (Ctrl+Shift+V), narrowed down by typing. Enter
+    /// pastes one ([`crate::buffers`]).
+    Buffers,
     // ---- The colon-command family ----------------------------------------
     //
     // Two relabelled views of two base modes. They exist so each colon layer
@@ -341,7 +344,7 @@ impl Coordinate {
     /// Every variant. Exists so the locale-coverage test can assert that each
     /// mode resolves in all four bundles without a hand-maintained list that
     /// silently misses a new variant.
-    pub const ALL: [Coordinate; 19] = [
+    pub const ALL: [Coordinate; 20] = [
         Coordinate::General,
         Coordinate::Insert,
         Coordinate::InElement,
@@ -359,6 +362,7 @@ impl Coordinate {
         Coordinate::Manual,
         Coordinate::ConfirmCloseTab,
         Coordinate::TabSwitcher,
+        Coordinate::Buffers,
         Coordinate::SessionFirstCommand,
         Coordinate::SecondCommand,
     ];
@@ -389,6 +393,7 @@ impl Coordinate {
             Coordinate::Manual => "beginner's manual mode",
             Coordinate::ConfirmCloseTab => "confirm close tab mode",
             Coordinate::TabSwitcher => "tab switcher mode",
+            Coordinate::Buffers => "buffers mode",
             Coordinate::SessionFirstCommand => "first command mode",
             Coordinate::SecondCommand => "second command mode",
         }
@@ -418,6 +423,7 @@ impl Coordinate {
             Coordinate::Manual => "mode-manual",
             Coordinate::ConfirmCloseTab => "mode-confirm-close-tab",
             Coordinate::TabSwitcher => "mode-tab-switcher",
+            Coordinate::Buffers => "mode-buffers",
             Coordinate::SessionFirstCommand => "mode-first-command",
             Coordinate::SecondCommand => "mode-second-command",
         };
@@ -521,7 +527,8 @@ pub enum FieldRow {
 }
 
 /// A field being edited, kept aside while Ctrl+: has its list up, with that
-/// list's rows and what each does.
+/// list's rows and what each does. The buffers (Ctrl+Shift+V) keep it the same way,
+/// and have rows of their own.
 #[derive(Debug, Clone)]
 pub struct FieldStash {
     pub input_buffer: String,
@@ -983,6 +990,8 @@ pub struct AppRenderer {
     pub clipboard: Option<FfonElement>,
     pub file_clipboard_path: String,
     pub file_clipboard_is_cut: bool,
+    /// The last things cut or copied, listed by Ctrl+Shift+V.
+    pub buffers: crate::buffers::Buffers,
 
     // ---- Flags -------------------------------------------------------------
     pub needs_redraw: bool,
@@ -1444,6 +1453,7 @@ impl AppRenderer {
             clipboard: None,
             file_clipboard_path: String::new(),
             file_clipboard_is_cut: false,
+            buffers: crate::buffers::Buffers::default(),
             needs_redraw: true,
             input_down: false,
             placeholder_insert_mode: false,
@@ -2349,6 +2359,9 @@ impl AppRenderer {
         // not on screen.
         let position = if self.search_found_nothing() {
             0
+        } else if self.coordinate == Coordinate::Buffers {
+            // Its rows are not the level's, which the cursor id stays on.
+            self.list_index + 1
         } else {
             last_id + 1
         };
@@ -2441,7 +2454,7 @@ impl AppRenderer {
             Coordinate::SimpleSearch => !self.search_string.is_empty(),
             Coordinate::ExtendedSearch => !self.input_buffer.is_empty(),
             // Meta mode's typed filter over its hints.
-            Coordinate::Meta => !self.input_buffer.is_empty(),
+            Coordinate::Meta | Coordinate::Buffers => !self.input_buffer.is_empty(),
             // A line being written filters like a search (`list::filter_compose`).
             Coordinate::Command if self.current_command == CommandPhase::Compose => {
                 !self.input_buffer.is_empty()
@@ -3008,7 +3021,7 @@ mod tests {
             assert!(!seen.contains(&c), "{c:?} listed twice");
             seen.push(c);
         }
-        assert_eq!(Coordinate::ALL.len(), 19);
+        assert_eq!(Coordinate::ALL.len(), 20);
     }
 
     #[test]

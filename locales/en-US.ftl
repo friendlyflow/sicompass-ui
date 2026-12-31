@@ -99,6 +99,10 @@ hint-t-switch-tab = t      Switch tab
 hint-enter-switch = Enter  Switch
 hint-ctrl-u-install-update = Ctrl+U Install update
 hint-ctrl-v-paste = Ctrl+V Paste
+hint-ctrl-shift-v-buffers = Ctrl+Shift+V Buffers
+hint-enter-paste = Enter  Paste
+hint-del-remove-buffer = Del    Remove buffer
+hint-ctrl-d-remove-buffer = Ctrl+D Remove buffer
 hint-ctrl-shift-t-close-tab = Ctrl+Shift+T Close tab
 hint-ctrl-w-where-am-i = Ctrl+W Where am I
 hint-del-close-tab = Del    Close tab
@@ -127,6 +131,7 @@ mode-meta = meta mode
 mode-timeline = timeline mode
 mode-manual = beginner's manual mode
 mode-tab-switcher = tab switcher mode
+mode-buffers = buffers mode
 mode-confirm-close-tab = confirm close tab mode
 
 # Screen-reader announcements composed at runtime. Parameters:
@@ -153,6 +158,11 @@ confirm-close-tab-kill = Close tab and kill process
 confirm-close-tab-cancel = Cancel
 # First row of the t tab switcher, opens a new tab.
 tab-switcher-new-tab = new tab
+# The cut and copy buffers (Ctrl+Shift+V): the one row of an empty list, the mark after
+# something that was cut, and what is said when Ctrl+V pastes nothing in this list.
+buffers-none = (no buffers)
+buffers-cut = (cut)
+buffers-ready = Ready to paste with Ctrl+V
 hint-c-controls = c      Controls
 hint-compose = :      Compose
 hint-tab-complete = Tab    Complete
@@ -245,7 +255,7 @@ manual-22 = Element mode: press Right on a line with several links, buttons, pic
 manual-23 = Meta mode: press m to see every key that works on the line you are on, and type to narrow them down. Timeline mode: press z to see what you did. Ctrl+Z undoes and Ctrl+Shift+Z redoes.
 manual-24 = Beginner's manual mode is this list. Escape always takes you back to general mode, and Tab opens the manual again.
 manual-25 = Tab switcher mode keeps several places open at once. Press t to open the switcher and pick one with Enter, or press Ctrl+T to open a new place.
-manual-26 = Ctrl+C copies the line you are on, Ctrl+Shift+C copies a link or a value, and Ctrl+V pastes. Ctrl+W tells you where you are.
+manual-26 = Ctrl+C copies the line you are on, Ctrl+Shift+C copies a link or a value, and Ctrl+V pastes. Ctrl+Shift+V lists the last 32 things you cut or copied, also while you are typing, and Enter pastes the one you pick. Ctrl+W tells you where you are.
 manual-27 = Mouse: a click uses a line at once, as Enter or Right would. A click on the line above the list goes back, and a right click or a click beside the list is Escape. A touch screen works the same way, and the tutorial explains both.
 manual-28 = A screen reader reads every line you land on. If you are lost, press Escape, or press Home twice to start again from the top.
 manual-29 = Next, open the tutorial from the list of programs. It lets you try every element in this manual. The settings program changes the font size and the colours.
