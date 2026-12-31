@@ -27,6 +27,8 @@ pub(crate) fn manual_on_screen(r: &AppRenderer) -> bool {
         // Meta mode's hints are not the provider's rows either, and a rebuild would
         // drop the typed filter.
         Coordinate::Meta => true,
+        // Nor are the answers to a question.
+        Coordinate::ConfirmCloseTab => true,
         Coordinate::SimpleSearch | Coordinate::ExtendedSearch => r.search_in_manual,
         Coordinate::Scroll | Coordinate::ScrollSearch => r.manual_scroll,
         _ => false,
@@ -67,7 +69,9 @@ pub fn refresh_after_tick(r: &mut AppRenderer) {
         .is_some();
 
     let row = crate::list::CursorRow::of(r);
+    r.error_message.clear();
     crate::provider::refresh_current_directory(r);
+    let said = std::mem::take(&mut r.error_message);
 
     if was_on_input
         && let Some(arr) = sicompass_sdk::ffon::get_ffon_at_id(&r.ffon, &r.current_id)
@@ -92,8 +96,17 @@ pub fn refresh_after_tick(r: &mut AppRenderer) {
             row.follow(r);
         }
     }
-    crate::events::drain_provider_errors(r);
+    drain_errors_after(r, said);
     r.needs_redraw = true;
+}
+
+/// The header after a refresh the provider asked for. `said` is what it had to say while
+/// its list was read, which the rebuild of the list has cleared since.
+fn drain_errors_after(r: &mut AppRenderer, said: String) {
+    crate::events::drain_provider_errors(r);
+    if r.error_message.is_empty() {
+        r.error_message = said;
+    }
 }
 
 /// Act on the active provider's `needs_refresh` signal: re-read its directory,
@@ -128,11 +141,13 @@ pub fn drain_needs_refresh(r: &mut AppRenderer) {
     {
         p.clear_needs_refresh();
     }
+    r.error_message.clear();
     crate::provider::refresh_current_directory(r);
     crate::provider::refresh_parent_row(r);
+    let said = std::mem::take(&mut r.error_message);
     crate::list::create_list_current_layer(r);
     // After the rebuild, which clears the header (see the tick path).
-    crate::events::drain_provider_errors(r);
+    drain_errors_after(r, said);
 
     // Restore cursor to the same labelled item when possible.
     if let Some(label) = saved_label {
@@ -1970,6 +1985,8 @@ fn update_view(app: &mut AppState) {
     let search_str = if app.renderer.coordinate == Coordinate::ConfirmCloseTab {
         // Modal prompt above the two `-b` button options.
         Some(crate::list::confirm_close_tab_prompt(&app.renderer))
+    } else if app.renderer.coordinate == Coordinate::Confirm {
+        app.renderer.confirm.as_ref().map(|c| c.question.clone())
     } else if matches!(
         app.renderer.coordinate,
         Coordinate::SimpleSearch

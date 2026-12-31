@@ -97,6 +97,7 @@ hint-ctrl-tab-next-tab = Ctrl+Tab Volg. tabblad
 hint-t-switch-tab = t      Wissel tabblad
 hint-g-goto = g      Goto
 hint-v-visual-mode = v      Visuele modus
+hint-r-revert = r      Terugzetten
 hint-enter-switch = Enter  Wissel
 hint-ctrl-u-install-update = Ctrl+U Update install.
 hint-ctrl-v-paste = Ctrl+V Plakken
@@ -133,6 +134,8 @@ mode-manual = beginnershandleidingmodus
 mode-tab-switcher = tabbladwisselaarmodus
 mode-paste = plakmodus
 mode-goto = goto-modus
+mode-trash = prullenbakmodus
+mode-confirm = bevestigingsmodus
 mode-confirm-close-tab = bevestigingsmodus tabblad sluiten
 
 # Screen-reader announcements
@@ -187,6 +190,17 @@ file-refused-missing = het is er niet
 file-refused-exists = er is er al een met die naam
 file-refused-into-itself = een map kan niet in zichzelf gekopieerd worden
 file-refused-no-space = de schijf is vol
+
+# Trash mode: the question before a file is deleted for good, and what is refused.
+confirm-no = nee
+confirm-yes = ja
+trash-ask-delete-one = { $name } voorgoed verwijderen? Dit kan niet ongedaan worden gemaakt.
+trash-ask-delete-many = { $count } bestanden voorgoed verwijderen? Dit kan niet ongedaan worden gemaakt.
+trash-ask-empty = De prullenbak leegmaken? Dat verwijdert { $what } voorgoed. Dit kan niet ongedaan worden gemaakt.
+trash-is-empty = de prullenbak is leeg
+trash-refused = een bestand in de prullenbak kan je bekijken, kopiëren, terugzetten of verwijderen, niet wijzigen
+trash-delete-inside = verwijder de hele map vanuit de lijst van de prullenbak
+trash-no-file = { $name } zit niet meer in de prullenbak
 hint-c-controls = c      Vensterknoppen
 hint-compose = :      Opstellen
 hint-tab-complete = Tab    Aanvullen

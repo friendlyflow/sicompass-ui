@@ -16,6 +16,7 @@ struct State {
     /// What the rows become when a button is pressed.
     pressed: Vec<&'static str>,
     refresh: bool,
+    error: Option<String>,
 }
 
 struct Page(Arc<Mutex<State>>);
@@ -35,6 +36,9 @@ impl Provider for Page {
     fn on_button_press(&mut self, _function_name: &str) {
         let mut state = self.0.lock().unwrap();
         state.rows = state.pressed.clone();
+    }
+    fn take_error(&mut self) -> Option<String> {
+        self.0.lock().unwrap().error.take()
     }
     fn needs_refresh(&self) -> bool {
         self.0.lock().unwrap().refresh
@@ -129,4 +133,28 @@ fn a_pressed_button_that_stays_keeps_the_row_number() {
     state.lock().unwrap().pressed = vec!["a", "added", INSTALL];
     shortcuts::dispatch_key(&mut r, Some(Keycode::Return), Mod::NOMOD);
     assert_eq!(cursor(&r), 1, "on the row the press added");
+}
+
+/// What a provider says about work it did in the background comes with the refresh that
+/// shows the result. It must outlive the rebuild of the list.
+#[test]
+fn what_a_provider_says_with_a_refresh_is_in_the_header() {
+    for by_tick in [true, false] {
+        let (mut r, state) = on(&["a", "b"], 1);
+        state.lock().unwrap().error = Some("a is back as b".to_owned());
+        state.lock().unwrap().refresh = true;
+        let refresh = |r: &mut AppRenderer| {
+            if by_tick {
+                view::refresh_after_tick(r);
+            } else {
+                view::drain_needs_refresh(r);
+            }
+        };
+        refresh(&mut r);
+        assert_eq!(r.error_message, "a is back as b", "by tick: {by_tick}");
+        // The next one has nothing to say.
+        state.lock().unwrap().refresh = true;
+        refresh(&mut r);
+        assert_eq!(r.error_message, "", "by tick: {by_tick}");
+    }
 }

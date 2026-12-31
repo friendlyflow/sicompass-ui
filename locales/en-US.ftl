@@ -99,6 +99,7 @@ hint-ctrl-tab-next-tab = Ctrl+Tab Next tab
 hint-t-switch-tab = t      Switch tab
 hint-g-goto = g      Goto
 hint-v-visual-mode = v      Visual mode
+hint-r-revert = r      Revert
 hint-enter-switch = Enter  Switch
 hint-ctrl-u-install-update = Ctrl+U Install update
 hint-ctrl-v-paste = Ctrl+V Paste
@@ -136,6 +137,8 @@ mode-manual = beginner's manual mode
 mode-tab-switcher = tab switcher mode
 mode-paste = paste mode
 mode-goto = goto mode
+mode-trash = trash mode
+mode-confirm = confirm mode
 mode-confirm-close-tab = confirm close tab mode
 
 # Screen-reader announcements composed at runtime. Parameters:
@@ -197,6 +200,17 @@ file-refused-missing = it is not there
 file-refused-exists = there is one with that name already
 file-refused-into-itself = a folder cannot be copied into itself
 file-refused-no-space = the disk is full
+
+# Trash mode: the question before a file is deleted for good, and what is refused.
+confirm-no = no
+confirm-yes = yes
+trash-ask-delete-one = Delete { $name } for good? This cannot be undone.
+trash-ask-delete-many = Delete { $count } files for good? This cannot be undone.
+trash-ask-empty = Empty the trash? That deletes { $what } for good. This cannot be undone.
+trash-is-empty = the trash is empty
+trash-refused = a file in the trash can be looked at, copied, reverted or deleted, not changed
+trash-delete-inside = delete the whole folder from the trash list
+trash-no-file = { $name } is not in the trash any more
 hint-c-controls = c      Controls
 hint-compose = :      Compose
 hint-tab-complete = Tab    Complete

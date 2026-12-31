@@ -155,7 +155,9 @@ fn entries(
             id: r.current_id.clone(),
             op,
             before: Some(FfonElement::new_str(f.clone())),
-            after: into.map(|dir| FfonElement::new_str(text(&dir.join(file_name(f))))),
+            after: into.map(|dir| {
+                FfonElement::new_str(text(&dir.join(crate::buffers::copied_name(r, f))))
+            }),
             side_effect: FsSideEffect::None,
         })
         .collect()
@@ -174,7 +176,10 @@ fn begin(
         return;
     };
     let visual = LAST.fetch_add(1, Ordering::Relaxed) + 1;
-    let names: Vec<String> = files.iter().map(|f| file_name(f)).collect();
+    let names: Vec<String> = files
+        .iter()
+        .map(|f| crate::buffers::copied_name(r, f))
+        .collect();
     let request = Request {
         visual,
         what: What::Do,
@@ -509,7 +514,7 @@ fn start_next(r: &mut AppRenderer, tab: usize) -> bool {
                     .as_ref()
                     .map(|e| PathBuf::from(raw(e)))
                     .unwrap_or_default();
-                let to = free_name(&wanted, &file_name(&from), &taken);
+                let to = free_name(&wanted, &crate::buffers::copied_name(r, &from), &taken);
                 taken.push(to.clone());
                 let to = text(&to);
                 *after = Some(FfonElement::new_str(to.clone()));

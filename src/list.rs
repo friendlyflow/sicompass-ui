@@ -229,7 +229,8 @@ pub fn create_list_extended_search(renderer: &mut AppRenderer) {
 
     // Recursively walk the in-memory FFON tree.
     let base_id = renderer.current_id.clone();
-    let scope = markup_scope(renderer);
+    let mut scope = markup_scope(renderer);
+    scope.trash = crate::trash::here(renderer);
     let ffon = &renderer.ffon;
     let arr = match get_ffon_at_id(ffon, &base_id) {
         Some(a) => a,
@@ -284,7 +285,11 @@ fn collect_items_recursive(
         if let FfonElement::Obj(obj) = elem
             && !obj.children.is_empty()
         {
-            let display = sicompass_sdk::tags::strip_display(&obj.key);
+            let display = if scope.trash {
+                crate::provider::element_nav_name(&obj.key)
+            } else {
+                sicompass_sdk::tags::strip_display(&obj.key)
+            };
             let new_bc = if breadcrumb.is_empty() {
                 format!("{} > ", display)
             } else {
@@ -436,6 +441,8 @@ pub fn open_flow_hides(elem: &FfonElement) -> bool {
 pub(crate) struct MarkupScope {
     providers: Vec<bool>,
     documents: Vec<IdArray>,
+    /// The rows are what is in the trash, which say more than a name.
+    trash: bool,
 }
 
 impl MarkupScope {
@@ -571,6 +578,7 @@ pub(crate) fn markup_scope(r: &mut AppRenderer) -> MarkupScope {
     MarkupScope {
         providers: r.providers.iter().map(|p| p.markup()).collect(),
         documents,
+        trash: false,
     }
 }
 
@@ -651,7 +659,7 @@ pub fn create_list_current_layer(renderer: &mut AppRenderer) {
     // entered — Insert, a search, a palette — is never clobbered.
     if matches!(
         renderer.coordinate,
-        Coordinate::General | Coordinate::SessionFirstCommand
+        Coordinate::General | Coordinate::SessionFirstCommand | Coordinate::Trash
     ) {
         renderer.coordinate = crate::handlers::rest_coordinate(renderer);
     }
@@ -693,7 +701,11 @@ pub fn create_list_current_layer(renderer: &mut AppRenderer) {
             return;
         }
         Coordinate::ConfirmCloseTab => {
-            build_confirm_close_tab_list(renderer);
+            if renderer.coordinate == Coordinate::Confirm {
+                build_confirm_list(renderer);
+            } else {
+                build_confirm_close_tab_list(renderer);
+            }
             return;
         }
         Coordinate::TabSwitcher => {
@@ -1875,7 +1887,20 @@ fn build_confirm_close_tab_list(renderer: &mut AppRenderer) {
             tr("confirm-close-tab-cancel")
         ),
     ];
-    renderer.total_list = options
+    renderer.total_list = button_rows(&options);
+}
+
+/// `no` and `yes`, for `Coordinate::Confirm`. The cursor starts on `no`.
+fn build_confirm_list(renderer: &mut AppRenderer) {
+    renderer.list_index = crate::trash::CONFIRM_NO;
+    renderer.total_list = button_rows(&[
+        format!("<button>no</button>{}", tr("confirm-no")),
+        format!("<button>yes</button>{}", tr("confirm-yes")),
+    ]);
+}
+
+fn button_rows(options: &[String]) -> Vec<RenderListItem> {
+    options
         .iter()
         .enumerate()
         .map(|(i, s)| {
@@ -1889,7 +1914,7 @@ fn build_confirm_close_tab_list(renderer: &mut AppRenderer) {
                 ext_prefix: None,
             }
         })
-        .collect();
+        .collect()
 }
 
 /// A translated UI string from this crate's locale bundles.
@@ -2570,6 +2595,7 @@ mod tests {
                 let scope = MarkupScope {
                     providers: vec![markup],
                     documents: Vec::new(),
+                    trash: false,
                 };
                 for elem in [FfonElement::new_str(text), FfonElement::new_obj(text)] {
                     for radio in [false, true] {

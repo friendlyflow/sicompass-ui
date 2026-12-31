@@ -451,6 +451,11 @@ pub fn record_entry(r: &mut AppRenderer, entry: TimelineEntry) {
         // entry remains the next redo target.
         return;
     }
+    // Trash mode is over a folder's list and does not move the program's path, so a place
+    // in it cannot be gone back to.
+    if matches!(entry, TimelineEntry::Navigate { .. }) && crate::trash::here(r) {
+        return;
+    }
     let tl = r.active_timeline_mut();
 
     // Truncate the redo branch on a new action. The truncation itself implies
@@ -586,7 +591,9 @@ pub fn walk_back(r: &mut AppRenderer) {
         return;
     }
 
-    settle_before_history(r);
+    let tl = r.active_timeline();
+    let next = tl.entries.get(tl.entries.len() - tl.position - 1).cloned();
+    settle_before_history(r, next.as_ref());
     // Escape threw away the edit that was open, with its entries. When those were all
     // there was, the edit is undone and nothing older is left.
     if r.active_timeline().position >= r.active_timeline().entries.len() {
@@ -625,14 +632,24 @@ pub fn walk_back(r: &mut AppRenderer) {
 /// is reachable only through the dashboard fast-path in
 /// `shortcuts::dispatch_key`, which itself only fires for a provider declaring
 /// `dashboard_uses_app_undo()`. No pre-existing path changes behaviour.
-fn settle_before_history(r: &mut AppRenderer) {
+///
+/// `next` is the step to come. One of trash mode itself is taken there, and before any
+/// other the user is back in the folder.
+fn settle_before_history(r: &mut AppRenderer, next: Option<&TimelineEntry>) {
     if r.coordinate == Coordinate::Dashboard {
+        return;
+    }
+    let stays = crate::trash::stays_for(r, next);
+    if stays && r.coordinate == Coordinate::Trash {
         return;
     }
     crate::handlers::handle_escape(r);
     if r.visual.is_some() {
         // Out of its search too: undo is an action, and those end the mode.
         crate::visual::leave(r);
+    }
+    if !stays && crate::trash::here(r) {
+        crate::trash::leave(r);
     }
 }
 
@@ -668,7 +685,9 @@ pub fn walk_forward(r: &mut AppRenderer) {
         return;
     }
 
-    settle_before_history(r);
+    let tl = r.active_timeline();
+    let next = tl.entries.get(tl.entries.len() - tl.position).cloned();
+    settle_before_history(r, next.as_ref());
 
     let entry = {
         let tl = r.active_timeline_mut();

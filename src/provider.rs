@@ -512,6 +512,7 @@ pub(crate) fn element_nav_name(raw: &str) -> String {
 }
 
 /// A row to find again after its list was read anew.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RowMark {
     id: Option<String>,
     name: String,
@@ -671,6 +672,11 @@ pub fn refresh_visible_path(renderer: &mut AppRenderer) {
         None => return,
     };
     if idx >= renderer.providers.len() || idx >= renderer.ffon.len() {
+        return;
+    }
+
+    if crate::trash::here(renderer) {
+        crate::trash::refresh(renderer);
         return;
     }
 

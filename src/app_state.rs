@@ -291,6 +291,13 @@ pub enum Coordinate {
     /// [`Coordinate::SimpleSearch`], see [`Coordinate::base`], but for those two keys
     /// (`handlers::handle_enter_goto`, `handlers::leave_goto`).
     Goto,
+    /// Trash mode: the list is what is in the system trash. Behaves like
+    /// [`Coordinate::General`], see [`Coordinate::base`]. Set only by
+    /// `handlers::rest_coordinate` ([`crate::trash`]).
+    Trash,
+    /// A question with `no` and `yes`, before something that cannot be undone
+    /// ([`crate::trash::Confirm`]). Behaves like [`Coordinate::ConfirmCloseTab`].
+    Confirm,
     /// `v`: the current list with a checkbox on every row, and one action for all the
     /// checked ones ([`crate::visual`]). Not [`Coordinate::Visual`], which is a text
     /// field's mode of the same name.
@@ -341,6 +348,8 @@ impl Coordinate {
             Coordinate::SessionFirstCommand => Coordinate::General,
             Coordinate::SecondCommand => Coordinate::Command,
             Coordinate::Goto => Coordinate::SimpleSearch,
+            Coordinate::Trash => Coordinate::General,
+            Coordinate::Confirm => Coordinate::ConfirmCloseTab,
             other => other,
         }
     }
@@ -354,7 +363,7 @@ impl Coordinate {
     /// Every variant. Exists so the locale-coverage test can assert that each
     /// mode resolves in all four bundles without a hand-maintained list that
     /// silently misses a new variant.
-    pub const ALL: [Coordinate; 22] = [
+    pub const ALL: [Coordinate; 24] = [
         Coordinate::General,
         Coordinate::Insert,
         Coordinate::InElement,
@@ -374,6 +383,8 @@ impl Coordinate {
         Coordinate::TabSwitcher,
         Coordinate::Paste,
         Coordinate::Goto,
+        Coordinate::Trash,
+        Coordinate::Confirm,
         Coordinate::VisualList,
         Coordinate::SessionFirstCommand,
         Coordinate::SecondCommand,
@@ -407,6 +418,8 @@ impl Coordinate {
             Coordinate::TabSwitcher => "tab switcher mode",
             Coordinate::Paste => "paste mode",
             Coordinate::Goto => "goto mode",
+            Coordinate::Trash => "trash mode",
+            Coordinate::Confirm => "confirm mode",
             Coordinate::VisualList => "visual mode",
             Coordinate::SessionFirstCommand => "first command mode",
             Coordinate::SecondCommand => "second command mode",
@@ -439,6 +452,8 @@ impl Coordinate {
             Coordinate::TabSwitcher => "mode-tab-switcher",
             Coordinate::Paste => "mode-paste",
             Coordinate::Goto => "mode-goto",
+            Coordinate::Trash => "mode-trash",
+            Coordinate::Confirm => "mode-confirm",
             Coordinate::VisualList => "mode-visual",
             Coordinate::SessionFirstCommand => "mode-first-command",
             Coordinate::SecondCommand => "mode-second-command",
@@ -1297,6 +1312,12 @@ pub struct AppRenderer {
     /// from `previous_coordinate`, which a dashboard needs intact for its own
     /// Escape: the switcher can open on top of one.
     pub tab_overlay_return: Coordinate,
+    /// Where Escape goes from trash mode ([`crate::trash`]). Left behind when undo or
+    /// a restart ended the mode, so it means something only while the program shows the
+    /// trash.
+    pub trash_return: Option<crate::trash::TrashReturn>,
+    /// The question of `Coordinate::Confirm`.
+    pub confirm: Option<crate::trash::Confirm>,
     /// Tab index the open `Coordinate::ConfirmCloseTab` prompt would close.
     pub pending_close_tab: Option<usize>,
     /// `Some(mode)` when the close prompt was opened from the tab switcher
@@ -1383,6 +1404,7 @@ pub struct ParkedMode {
     pub coordinate: Coordinate,
     pub previous_coordinate: Coordinate,
     pub dashboard_image_path: String,
+    pub trash_return: Option<crate::trash::TrashReturn>,
 }
 
 impl TabSnapshot {
@@ -1533,6 +1555,8 @@ impl AppRenderer {
             save_as_return_id: IdArray::new(),
             save_folder_path: String::new(),
             session_view_return_id: None,
+            trash_return: None,
+            confirm: None,
             session_view_parent_label: None,
             session_view_row_id: None,
             current_uri: String::new(),
@@ -1710,6 +1734,7 @@ impl AppRenderer {
             coordinate: self.coordinate,
             previous_coordinate: self.previous_coordinate,
             dashboard_image_path: std::mem::take(&mut self.dashboard_image_path),
+            trash_return: self.trash_return.take(),
         });
         self.reset_dashboard_session();
     }
@@ -1724,8 +1749,10 @@ impl AppRenderer {
                 self.coordinate = m.coordinate;
                 self.previous_coordinate = m.previous_coordinate;
                 self.dashboard_image_path = m.dashboard_image_path;
+                self.trash_return = m.trash_return;
             }
             None => {
+                self.trash_return = None;
                 self.coordinate = crate::handlers::rest_coordinate(self);
                 self.previous_coordinate = Coordinate::General;
                 self.dashboard_image_path.clear();
@@ -2438,6 +2465,9 @@ impl AppRenderer {
         } else if self.coordinate == Coordinate::VisualList {
             // A search can still narrow the list here.
             self.list_index + 1
+        } else if self.coordinate.base() == Coordinate::ConfirmCloseTab {
+            // No and yes, over whatever row it was asked on.
+            self.list_index + 1
         } else {
             last_id + 1
         };
@@ -3057,12 +3087,18 @@ mod tests {
         assert_eq!(Coordinate::SessionFirstCommand.base(), Coordinate::General);
         assert_eq!(Coordinate::SecondCommand.base(), Coordinate::Command);
         assert_eq!(Coordinate::Goto.base(), Coordinate::SimpleSearch);
+        assert_eq!(Coordinate::Trash.base(), Coordinate::General);
+        assert_eq!(Coordinate::Confirm.base(), Coordinate::ConfirmCloseTab);
         // Every other variant is its own base, so `base()` can be applied at a
         // dispatch site without changing what any existing mode matches.
         for c in Coordinate::ALL {
             if matches!(
                 c,
-                Coordinate::SessionFirstCommand | Coordinate::SecondCommand | Coordinate::Goto
+                Coordinate::SessionFirstCommand
+                    | Coordinate::SecondCommand
+                    | Coordinate::Goto
+                    | Coordinate::Trash
+                    | Coordinate::Confirm
             ) {
                 continue;
             }
@@ -3077,7 +3113,10 @@ mod tests {
     #[test]
     fn is_general_covers_the_session_views_and_nothing_else() {
         for c in Coordinate::ALL {
-            let want = matches!(c, Coordinate::General | Coordinate::SessionFirstCommand);
+            let want = matches!(
+                c,
+                Coordinate::General | Coordinate::SessionFirstCommand | Coordinate::Trash
+            );
             assert_eq!(c.is_general(), want, "{c:?}");
         }
     }
@@ -3101,7 +3140,7 @@ mod tests {
             assert!(!seen.contains(&c), "{c:?} listed twice");
             seen.push(c);
         }
-        assert_eq!(Coordinate::ALL.len(), 22);
+        assert_eq!(Coordinate::ALL.len(), 24);
     }
 
     #[test]

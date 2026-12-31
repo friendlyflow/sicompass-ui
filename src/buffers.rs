@@ -255,6 +255,27 @@ pub(crate) fn copy_files(r: &mut AppRenderer, files: &[String]) {
     take_files(r, files, files, false);
 }
 
+/// Files copied out of the trash, where they are kept under other names than they had.
+pub(crate) fn copy_files_called(r: &mut AppRenderer, names: &[String], files: &[String]) {
+    take_files(r, names, files, false);
+}
+
+/// What a copied file is called where it is pasted: the name it was copied under, which
+/// is not that of `file` itself when it is in the trash.
+pub(crate) fn copied_name(r: &AppRenderer, file: &str) -> String {
+    let origin = r
+        .buffers
+        .list
+        .iter()
+        .flat_map(Buffer::each)
+        .find(|b| b.file.as_deref() == Some(file))
+        .and_then(|b| b.origin.as_deref());
+    Path::new(origin.unwrap_or(file))
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 /// Files cut together, which are on their way to `kept`.
 pub(crate) fn cut_files_to(r: &mut AppRenderer, files: &[String], kept: &[String]) {
     take_files(r, files, kept, true);

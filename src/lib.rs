@@ -60,6 +60,7 @@ pub mod sound;
 pub mod state;
 pub mod style;
 pub mod text;
+pub mod trash;
 pub mod typing_echo;
 pub mod unicode_search;
 pub mod video;
@@ -79,6 +80,8 @@ mod launcher_mode_tests;
 mod pointer_tests;
 #[cfg(test)]
 mod single_page_tests;
+#[cfg(test)]
+mod trash_tests;
 #[cfg(test)]
 mod visual_tests;
 

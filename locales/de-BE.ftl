@@ -97,6 +97,7 @@ hint-ctrl-tab-next-tab = Ctrl+Tab Nächst. Reiter
 hint-t-switch-tab = t      Reiter wechseln
 hint-g-goto = g      Goto
 hint-v-visual-mode = v      Visueller Modus
+hint-r-revert = r      Zurücklegen
 hint-enter-switch = Enter  Wechseln
 hint-ctrl-u-install-update = Ctrl+U Update install.
 hint-ctrl-v-paste = Ctrl+V Einfügen
@@ -133,6 +134,8 @@ mode-manual = Anfängerhandbuchmodus
 mode-tab-switcher = Reiterwechsel-Modus
 mode-paste = Paste-Modus
 mode-goto = Goto-Modus
+mode-trash = Papierkorb-Modus
+mode-confirm = Bestätigungsmodus
 mode-confirm-close-tab = Bestätigungsmodus Reiter schließen
 
 # Screen-reader announcements
@@ -187,6 +190,17 @@ file-refused-missing = es ist nicht da
 file-refused-exists = es gibt schon eins mit diesem Namen
 file-refused-into-itself = ein Ordner kann nicht in sich selbst kopiert werden
 file-refused-no-space = die Festplatte ist voll
+
+# Trash mode: the question before a file is deleted for good, and what is refused.
+confirm-no = nein
+confirm-yes = ja
+trash-ask-delete-one = { $name } endgültig löschen? Dies kann nicht rückgängig gemacht werden.
+trash-ask-delete-many = { $count } Dateien endgültig löschen? Dies kann nicht rückgängig gemacht werden.
+trash-ask-empty = Den Papierkorb leeren? Das löscht { $what } endgültig. Dies kann nicht rückgängig gemacht werden.
+trash-is-empty = der Papierkorb ist leer
+trash-refused = eine Datei im Papierkorb kann angesehen, kopiert, zurückgelegt oder gelöscht werden, nicht geändert
+trash-delete-inside = lösche den ganzen Ordner in der Liste des Papierkorbs
+trash-no-file = { $name } ist nicht mehr im Papierkorb
 hint-c-controls = c      Fensterknöpfe
 hint-compose = :      Verfassen
 hint-tab-complete = Tab    Ergänzen

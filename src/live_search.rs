@@ -45,8 +45,9 @@ pub struct LiveSearch {
     provider_idx: usize,
     /// `current_id` where the walk started.
     base_id: IdArray,
-    /// The provider's path there: the folder the walk lists.
-    root_path: String,
+    /// The provider's path there: the folder the walk lists. `None` in trash mode, where
+    /// a row is known by its id.
+    root_path: Option<String>,
     /// What the walk found that the tree does not show, in the order found.
     rows: Vec<FoundRow>,
     /// The first of `rows` at each path.
@@ -142,7 +143,8 @@ pub fn prepare(r: &mut AppRenderer) {
         r.live_search = Some(LiveSearch {
             provider_idx: idx,
             base_id: r.current_id.clone(),
-            root_path: crate::provider::current_path(r).to_owned(),
+            root_path: (!crate::trash::here(r))
+                .then(|| crate::provider::current_path(r).to_owned()),
             rows: Vec::new(),
             by_path: HashMap::new(),
             under: HashMap::new(),
@@ -173,7 +175,7 @@ pub(crate) fn add_rows(r: &mut AppRenderer) {
     let Some(live) = r.live_search.as_mut() else {
         return;
     };
-    live.in_tree = tree_paths(&r.ffon, &live.base_id, &live.root_path);
+    live.in_tree = tree_paths(&r.ffon, &live.base_id, live.root_path.as_deref());
     let tree_rows = std::mem::take(&mut r.total_list);
     r.total_list = live.arrange(tree_rows, &r.ffon);
 }
@@ -340,7 +342,7 @@ impl LiveSearch {
         ffon: &[FfonElement],
     ) -> Vec<RenderListItem> {
         let paths: HashMap<Vec<usize>, String> =
-            tree_row_paths(ffon, &self.base_id, &self.root_path)
+            tree_row_paths(ffon, &self.base_id, self.root_path.as_deref())
                 .into_iter()
                 .collect();
         let mut out = Arranged {
@@ -429,7 +431,7 @@ fn selected_row(r: &AppRenderer) -> Option<usize> {
 
 /// The paths of the elements in the list at `base_id` and below, so the walk's
 /// rows for them can be left out.
-fn tree_paths(ffon: &[FfonElement], base_id: &IdArray, root_path: &str) -> HashSet<String> {
+fn tree_paths(ffon: &[FfonElement], base_id: &IdArray, root_path: Option<&str>) -> HashSet<String> {
     tree_row_paths(ffon, base_id, root_path)
         .into_iter()
         .map(|(_, path)| path)
@@ -438,27 +440,39 @@ fn tree_paths(ffon: &[FfonElement], base_id: &IdArray, root_path: &str) -> HashS
 
 /// The id and the path of each element in the list at `base_id` and below. The
 /// path is built the way the provider builds a walk's `nav_path`: its own path,
-/// then each element's name.
+/// then each element's name. Without one (trash mode) it is the row's id, which holds all
+/// of where the row is.
 fn tree_row_paths(
     ffon: &[FfonElement],
     base_id: &IdArray,
-    root_path: &str,
+    root_path: Option<&str>,
 ) -> Vec<(Vec<usize>, String)> {
-    fn walk(list: &[FfonElement], id: &[usize], path: &str, out: &mut Vec<(Vec<usize>, String)>) {
+    fn walk(
+        list: &[FfonElement],
+        id: &[usize],
+        path: Option<&str>,
+        out: &mut Vec<(Vec<usize>, String)>,
+    ) {
         for (i, elem) in list.iter().enumerate() {
             let raw = match elem {
                 FfonElement::Str(s) => s.as_str(),
                 FfonElement::Obj(o) => o.key.as_str(),
             };
-            let name = sicompass_sdk::tags::unescape(&crate::provider::element_nav_name(raw));
-            if name.is_empty() {
+            let child = match path {
+                None => crate::provider::row_id(raw),
+                Some(path) => {
+                    let name = crate::provider::element_nav_name(raw);
+                    let name = sicompass_sdk::tags::unescape(&name);
+                    (!name.is_empty()).then(|| join(path, &name))
+                }
+            };
+            let Some(child) = child else {
                 continue;
-            }
-            let child = join(path, &name);
+            };
             let mut child_id = id.to_vec();
             child_id.push(i);
             if let FfonElement::Obj(o) = elem {
-                walk(&o.children, &child_id, &child, out);
+                walk(&o.children, &child_id, path.map(|_| child.as_str()), out);
             }
             out.push((child_id, normalize(&child)));
         }
@@ -505,7 +519,7 @@ mod tests {
         let mut base = IdArray::new();
         base.push(0);
         base.push(0);
-        let paths = tree_paths(&tree, &base, "/home/u/");
+        let paths = tree_paths(&tree, &base, Some("/home/u/"));
         assert!(paths.contains("/home/u/docs"));
         assert!(paths.contains("/home/u/top.txt"));
         // The name the file has, not the escaped one the row carries.

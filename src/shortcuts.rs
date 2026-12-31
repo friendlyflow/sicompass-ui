@@ -248,6 +248,23 @@ fn can_goto(r: &AppRenderer) -> bool {
     app_keys(r) && !r.launcher_mode && !r.single_page && !r.pending_file_browser_open
 }
 
+/// Keys that change a file, where the list is the trash.
+fn in_trash(r: &AppRenderer) -> bool {
+    crate::trash::here(r)
+}
+
+/// Whether trash mode refuses the key of this row, so its hint is not one there.
+fn refused_in_trash(s: &Shortcut, mode: Coordinate) -> bool {
+    !s.shift
+        && match s.key {
+            Keycode::I => true,
+            // Visual mode's Ctrl+A checks every row.
+            Keycode::A => !(s.ctrl && mode == Coordinate::VisualList),
+            Keycode::X | Keycode::V => s.ctrl,
+            _ => false,
+        }
+}
+
 fn not_at_root_and_app_keys(r: &AppRenderer) -> bool {
     not_at_root(r) && app_keys(r)
 }
@@ -343,7 +360,7 @@ fn left_goes_back(r: &AppRenderer) -> bool {
     if handlers::at_session_input_level(r) {
         return handlers::session_list_available(r);
     }
-    not_at_root(r)
+    not_at_root(r) && !crate::trash::at_top(r)
 }
 
 /// True in the git client's folder-browse view, where `:` opens the repository
@@ -929,6 +946,16 @@ pub static SHORTCUTS: &[Shortcut] = &[
         modes: &[Coordinate::General],
         label: "Esc    Folders",
         is_available: git_can_close,
+        handle: handlers::handle_escape,
+    },
+    Shortcut {
+        key: Keycode::Escape,
+        key2: None,
+        ctrl: false,
+        shift: false,
+        modes: &[Coordinate::General],
+        label: "Esc    Folders",
+        is_available: in_trash,
         handle: handlers::handle_escape,
     },
     Shortcut {
@@ -2236,6 +2263,47 @@ pub static SHORTCUTS: &[Shortcut] = &[
     // ---- I / A (enter insert/append mode) --------------------------------
     // Editor provider: i/a enter Insert so commit_edit fires on Enter → writes to disk.
     // These rows must precede the generic avail_insert_on_input rows to take priority.
+    // ---- Trash mode: keys that change a file say why they do not here --------
+    Shortcut {
+        key: Keycode::I,
+        key2: None,
+        ctrl: false,
+        shift: false,
+        modes: GENERAL,
+        label: "",
+        is_available: in_trash,
+        handle: crate::trash::refuse,
+    },
+    Shortcut {
+        key: Keycode::A,
+        key2: None,
+        ctrl: false,
+        shift: false,
+        modes: GENERAL,
+        label: "",
+        is_available: in_trash,
+        handle: crate::trash::refuse,
+    },
+    Shortcut {
+        key: Keycode::I,
+        key2: None,
+        ctrl: true,
+        shift: false,
+        modes: GENERAL,
+        label: "",
+        is_available: in_trash,
+        handle: crate::trash::refuse,
+    },
+    Shortcut {
+        key: Keycode::A,
+        key2: None,
+        ctrl: true,
+        shift: false,
+        modes: GENERAL,
+        label: "",
+        is_available: in_trash,
+        handle: crate::trash::refuse,
+    },
     Shortcut {
         key: Keycode::I,
         key2: None,
@@ -2577,6 +2645,17 @@ pub static SHORTCUTS: &[Shortcut] = &[
         label: "Ctrl+V Paste",
         is_available: always,
         handle: handlers::handle_ctrl_v,
+    },
+    // ---- r (trash mode: put a file back where it was) ------------------------
+    Shortcut {
+        key: Keycode::R,
+        key2: None,
+        ctrl: false,
+        shift: false,
+        modes: &[Coordinate::General, Coordinate::VisualList],
+        label: "r      Revert",
+        is_available: crate::trash::can_revert,
+        handle: crate::trash::revert,
     },
     // ---- b (toggle bookmark) ---------------------------------------------
     // General mode only, and only for a provider advertising the command (the
@@ -3607,11 +3686,13 @@ pub fn hints_for(r: &AppRenderer) -> Vec<String> {
 
     // Collect entries: skip dispatch-only (empty label) and deduplicate by label.
     let mut seen_labels = std::collections::HashSet::new();
+    let trash = in_trash(r);
     SHORTCUTS
         .iter()
         .filter(|s| {
             !s.label.is_empty()
                 && s.modes.contains(&coord)
+                && !(trash && refused_in_trash(s, coord))
                 && (s.is_available)(r)
                 && seen_labels.insert(s.label)
         })

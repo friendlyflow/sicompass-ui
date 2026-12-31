@@ -97,6 +97,7 @@ hint-ctrl-tab-next-tab = Ctrl+Tab Onglet suiv.
 hint-t-switch-tab = t      Changer onglet
 hint-g-goto = g      Goto
 hint-v-visual-mode = v      Mode visuel
+hint-r-revert = r      Rétablir
 hint-enter-switch = Enter  Changer
 hint-ctrl-u-install-update = Ctrl+U Install. MAJ
 hint-ctrl-v-paste = Ctrl+V Coller
@@ -133,6 +134,8 @@ mode-manual = mode manuel du débutant
 mode-tab-switcher = mode sélecteur d'onglets
 mode-paste = mode collage
 mode-goto = mode goto
+mode-trash = mode corbeille
+mode-confirm = mode confirmation
 mode-confirm-close-tab = mode confirmation fermeture onglet
 
 # Screen-reader announcements
@@ -187,6 +190,17 @@ file-refused-missing = il n'est pas là
 file-refused-exists = il y en a déjà un de ce nom
 file-refused-into-itself = un dossier ne peut pas être copié dans lui-même
 file-refused-no-space = le disque est plein
+
+# Trash mode: the question before a file is deleted for good, and what is refused.
+confirm-no = non
+confirm-yes = oui
+trash-ask-delete-one = Supprimer définitivement { $name } ? Cette action est irréversible.
+trash-ask-delete-many = Supprimer définitivement { $count } fichiers ? Cette action est irréversible.
+trash-ask-empty = Vider la corbeille ? Cela supprime définitivement { $what }. Cette action est irréversible.
+trash-is-empty = la corbeille est vide
+trash-refused = un fichier dans la corbeille peut être regardé, copié, rétabli ou supprimé, pas modifié
+trash-delete-inside = supprimez le dossier entier depuis la liste de la corbeille
+trash-no-file = { $name } n'est plus dans la corbeille
 hint-c-controls = c      Contrôles fenêtre
 hint-compose = :      Rédiger
 hint-tab-complete = Tab    Compléter

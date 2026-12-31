@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Trash mode, for a program that shows the system trash (the file browser, with plugin protocol 1.10). `r` reverts the row the cursor is on, or all checked rows, Delete asks before it deletes for good, and Escape goes back to the folder and the row it was opened from. Keys that would change a file say why they do nothing there.
+- What a program says about work it did in the background, together with a refresh of its list, stays in the header. The refresh cleared it at once.
+- The question before a tab closes counts its own rows in the header, `list: 1/2`.
 - `v` in general mode opens visual mode, in a program that offers it: every row of the list gets a checkbox, and one action (edit, delete, cut, copy, paste) works on all checked rows, as one undo step. Enter checks a row, Shift+Up and Shift+Down check as you move, Ctrl+A checks all the rows shown, in the search too.
 - Files are copied, cut, deleted and restored in the background, with the progress in the header. Ctrl+Z on a running job stops it and puts everything back.
 - `g` in general mode opens goto mode: a new tab on the list of programs, to search and walk through with Right and Left. Enter puts the tab inside the row you are on, or on it when it has nothing inside, and Escape closes the tab again. The tab it was opened from, with a session running in it, stays as it is.

@@ -38,6 +38,7 @@ pub(crate) fn list_row_is_cursor_id(r: &AppRenderer) -> bool {
                 | Coordinate::TimelineView
                 | Coordinate::Manual
                 | Coordinate::ConfirmCloseTab
+                | Coordinate::Confirm
                 | Coordinate::Paste
                 | Coordinate::TabSwitcher
         )
@@ -969,6 +970,10 @@ pub(crate) fn finish_right(r: &mut AppRenderer, pre_nav_id: IdArray, path_before
 /// The shallowest depth Left can reach. A launcher's world is its one provider:
 /// the list of providers above it is not something its user can do anything with.
 fn left_floor(r: &AppRenderer) -> usize {
+    // Out of the trash is Escape's, as out of a session is.
+    if let Some(top) = crate::trash::top_depth(r) {
+        return top;
+    }
     if r.launcher_mode { 2 } else { r.top_depth() }
 }
 
@@ -1082,6 +1087,10 @@ pub fn handle_left(r: &mut AppRenderer) {
         r.session_view_parent_label = None;
         r.session_view_row_id = None;
         apply_view_command(r, VIEW_CMD_BROWSE);
+        return;
+    }
+    if crate::trash::at_top(r) {
+        refuse_leaving_command_layer(r);
         return;
     }
     let pre_nav_id = r.current_id.clone();
@@ -1475,6 +1484,7 @@ fn list_end(r: &mut AppRenderer, last: bool) {
                 | Coordinate::TimelineView
                 | Coordinate::Manual
                 | Coordinate::ConfirmCloseTab
+                | Coordinate::Confirm
                 | Coordinate::Paste
                 | Coordinate::TabSwitcher
         ) {
@@ -2247,8 +2257,9 @@ pub(crate) fn session_list_available(r: &AppRenderer) -> bool {
             .any(|c| c == VIEW_CMD_SESSION_LIST)
 }
 
-/// The coordinate the app is *at rest* in right now: [`Coordinate::General`], or
-/// [`Coordinate::SessionFirstCommand`] in a view reached by `:`.
+/// The coordinate the app is *at rest* in right now: [`Coordinate::General`],
+/// [`Coordinate::SessionFirstCommand`] in a view reached by `:`, or
+/// [`Coordinate::Trash`] where the list is what is in the trash.
 ///
 /// The single place the label for those views is decided, so every entry,
 /// every exit and every return from a sub-mode agrees. A shell used to call
@@ -2259,6 +2270,9 @@ pub(crate) fn session_list_available(r: &AppRenderer) -> bool {
 /// one `:`, so all are "first command mode", and what a second `:` opens is
 /// "second command mode".
 pub(crate) fn rest_coordinate(r: &AppRenderer) -> Coordinate {
+    if crate::trash::here(r) {
+        return Coordinate::Trash;
+    }
     if crate::provider::get_active_provider_ref(r)
         .is_some_and(|p| is_browse_then_view_name(p.name()))
     {
@@ -2875,6 +2889,23 @@ pub fn handle_enter_command(r: &mut AppRenderer) {
 /// on its row in command mode does. Called in command mode, with
 /// `previous_coordinate` the mode to go back to.
 fn run_palette_command(r: &mut AppRenderer, cmd: String) {
+    if cmd == sicompass_sdk::plugin_abi::EMPTY_TRASH_COMMAND && crate::trash::here(r) {
+        crate::trash::ask_empty(r);
+        return;
+    }
+    // As the key `r` does it.
+    if cmd == sicompass_sdk::plugin_abi::REVERT_COMMAND && crate::trash::here(r) {
+        r.current_command = CommandPhase::None;
+        r.previous_coordinate = Coordinate::General;
+        r.input_buffer.clear();
+        r.cursor_position = 0;
+        r.coordinate = rest_coordinate(r);
+        list::create_list_current_layer(r);
+        r.sync_list_index_from_current_id();
+        r.speak_mode_change(None);
+        crate::trash::revert(r);
+        return;
+    }
     // The bookmark toggle re-labels a row and nothing else. The generic
     // state-toggle path below would unwind the cursor to the provider
     // root and rebuild the whole tree for that — fine for the commands
@@ -2910,7 +2941,12 @@ fn run_palette_command(r: &mut AppRenderer, cmd: String) {
     // `apply_view_command_on`. One left over from an earlier key would send
     // every command down the refusal branch below, which skips the refresh.
     r.error_message.clear();
+    let from = (!crate::trash::here(r)).then(|| crate::trash::TrashReturn::of(r));
     let result = crate::provider::handle_command(r, &cmd, &element_key, element_type);
+    if let Some(from) = from.filter(|_| r.error_message.is_empty() && crate::trash::here(r)) {
+        crate::trash::entered(r, from);
+        return;
+    }
 
     if let Some(new_elem) = result {
         insert_returned_element(r, new_elem);
@@ -3092,6 +3128,15 @@ pub fn handle_enter_general(r: &mut AppRenderer) {
             }
             return;
         }
+    }
+
+    // A file in the trash is not opened. A folder there is looked into, as everywhere.
+    if elem_clone.as_obj().is_none()
+        && crate::visual::checkable(&elem_clone)
+        && crate::trash::here(r)
+    {
+        crate::trash::refuse(r);
+        return;
     }
 
     // Toggle checkbox
@@ -3529,9 +3574,7 @@ fn handle_enter_extended_search(r: &mut AppRenderer) {
 
     // Extended search item: teleport via nav_path
     if let Some(ref nav_path) = item.nav_path {
-        let root_idx = item.id.get(0).unwrap_or(0);
-        let (parent_dir, filename) = split_nav_path(nav_path);
-        crate::provider::navigate_to_path(r, root_idx, parent_dir, filename);
+        go_to_found(r, item.id.get(0).unwrap_or(0), nav_path);
         r.coordinate = r.previous_coordinate;
         r.speak_mode_change(None);
         r.input_buffer.clear();
@@ -3576,6 +3619,17 @@ fn handle_enter_extended_search(r: &mut AppRenderer) {
     r.needs_redraw = true;
 }
 
+/// Go to what a provider's own search found at `nav_path`: a path, or in trash mode the
+/// id of a row.
+fn go_to_found(r: &mut AppRenderer, root_idx: usize, nav_path: &str) {
+    if crate::trash::here(r) {
+        crate::trash::go_to(r, nav_path);
+        return;
+    }
+    let (parent_dir, filename) = split_nav_path(nav_path);
+    crate::provider::navigate_to_path(r, root_idx, parent_dir, filename);
+}
+
 /// Bring a filesystem provider's path down to the list holding `target`, a row
 /// of an extended search opened at `origin`.
 ///
@@ -3587,6 +3641,10 @@ fn handle_enter_extended_search(r: &mut AppRenderer) {
 /// opened, one `push_path` per level, as Right would have. A row outside the
 /// list the search opened in (after a double Ctrl+F) is left as it was.
 fn push_filesystem_path_to(r: &mut AppRenderer, origin: &IdArray, target: &IdArray) {
+    if crate::trash::here(r) {
+        crate::trash::tell_place(r, origin, target);
+        return;
+    }
     if origin.depth() < 2 || target.depth() <= origin.depth() || !active_path_is_filesystem(r) {
         return;
     }
@@ -4787,6 +4845,10 @@ pub fn handle_escape(r: &mut AppRenderer) {
         apply_view_command(r, VIEW_CMD_BROWSE);
         return;
     }
+    if r.coordinate.is_general() && crate::trash::here(r) {
+        crate::trash::leave(r);
+        return;
+    }
     // The session list is the rung above the transcript, and Escape leaves the
     // whole command layer from either one. Escape unwinds *modes*, so it goes
     // all the way out in one press; Left is what steps down a single rung.
@@ -5013,6 +5075,10 @@ pub fn handle_escape(r: &mut AppRenderer) {
             return;
         }
         Coordinate::ConfirmCloseTab => {
+            if r.coordinate == Coordinate::Confirm {
+                crate::trash::cancel(r);
+                return;
+            }
             // Cancel the close: restore the prior mode (or the switcher) and its list.
             cancel_confirm_close_tab(r);
             return;
@@ -6701,7 +6767,8 @@ pub fn handle_home(r: &mut AppRenderer) {
                     refuse_leaving_command_layer(r);
                     return;
                 }
-                while r.current_id.depth() > r.top_depth() {
+                let floor = crate::trash::top_depth(r).unwrap_or(r.top_depth());
+                while r.current_id.depth() > floor {
                     let depth = r.current_id.depth();
                     handle_left(r);
                     if r.current_id.depth() >= depth {
@@ -9020,9 +9087,7 @@ pub fn handle_search_right(r: &mut AppRenderer) {
         };
         if let Some(item) = r.current_list_item().cloned() {
             if let Some(ref nav_path) = item.nav_path {
-                let root_idx = item.id.get(0).unwrap_or(0);
-                let (parent_dir, filename) = split_nav_path(nav_path);
-                crate::provider::navigate_to_path(r, root_idx, parent_dir, filename);
+                go_to_found(r, item.id.get(0).unwrap_or(0), nav_path);
             } else {
                 push_filesystem_path_to(r, &search_from_id, &item.id);
                 r.current_id = item.id;
@@ -9442,10 +9507,12 @@ pub fn restorable_nav(
     let in_view = active.is_some_and(|p| {
         is_browse_then_view_name(p.name()) && !p.commands().iter().any(|c| c == VIEW_CMD_OPEN)
     });
+    // Trash mode is not come back to either, and the cursor is a row of the trash.
+    let in_trash = active.is_some_and(|p| p.trash_here());
     RestorableNav {
         current_id: current_id.clone(),
         path: provider_path.to_owned(),
-        on_path: (in_session || in_view) && current_id.depth() >= 2,
+        on_path: (in_session || in_view || in_trash) && current_id.depth() >= 2,
     }
 }
 
@@ -9794,6 +9861,10 @@ fn enter_confirm_close_tab(r: &mut AppRenderer, idx: usize) {
 /// Enter handler for `Coordinate::ConfirmCloseTab`: activate the highlighted
 /// button. "Cancel" returns to the prior mode; "Close" tears the tab down.
 pub fn handle_enter_confirm_close_tab(r: &mut AppRenderer) {
+    if r.coordinate == Coordinate::Confirm {
+        crate::trash::answer(r);
+        return;
+    }
     // [0]=Close tab (and kill process), [1]=Cancel
     if r.list_index == list::CONFIRM_CLOSE_KILL_INDEX {
         confirm_close_tab(r);
@@ -9925,6 +9996,9 @@ pub fn settle_mode_for_tab_action(r: &mut AppRenderer) -> bool {
     // Normal and Visual step down to Insert and InputSearch back up to it before
     // the commit, so a few rounds are needed. The bound only guards against a
     // mode whose Escape leads nowhere.
+    if r.coordinate == Coordinate::Confirm {
+        crate::trash::cancel(r);
+    }
     for _ in 0..4 {
         match r.coordinate.base() {
             Coordinate::General

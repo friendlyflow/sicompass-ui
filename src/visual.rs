@@ -135,8 +135,11 @@ pub(crate) fn offered(r: &AppRenderer) -> bool {
 }
 
 /// The list shows the files of a folder, and its provider moves them in the background.
+/// Never in trash mode: the path is a folder there too, and it can have files called the
+/// same as those in the trash.
 pub(crate) fn shows_files(r: &AppRenderer) -> bool {
     offered(r)
+        && !crate::trash::here(r)
         && crate::provider::get_active_provider_ref(r).is_some_and(|p| {
             p.path_is_filesystem() && std::path::Path::new(p.current_path()).is_dir()
         })
@@ -496,7 +499,7 @@ fn announce_checks(r: &mut AppRenderer, on: Option<bool>) {
 
 /// The rows an action is for: the checked ones, or in general mode the one under the
 /// cursor. `None`, having said why, when nothing is checked.
-fn rows_for_action(r: &mut AppRenderer) -> Option<Vec<usize>> {
+pub(crate) fn rows_for_action(r: &mut AppRenderer) -> Option<Vec<usize>> {
     let mut rows: Vec<usize> = match &r.visual {
         Some(v) => v.checked.iter().copied().collect(),
         None => r.current_id.last().into_iter().collect(),
@@ -513,7 +516,7 @@ fn rows_for_action(r: &mut AppRenderer) -> Option<Vec<usize>> {
 }
 
 /// The rows of an action, taken before the mode ends.
-fn take_rows(r: &mut AppRenderer) -> Option<Vec<usize>> {
+pub(crate) fn take_rows(r: &mut AppRenderer) -> Option<Vec<usize>> {
     let rows = rows_for_action(r)?;
     if r.visual.is_some() {
         leave(r);
@@ -521,7 +524,7 @@ fn take_rows(r: &mut AppRenderer) -> Option<Vec<usize>> {
     Some(rows)
 }
 
-fn elements(r: &AppRenderer, rows: &[usize]) -> Vec<FfonElement> {
+pub(crate) fn elements(r: &AppRenderer, rows: &[usize]) -> Vec<FfonElement> {
     rows.iter()
         .filter_map(|at| rows_here(r).get(*at).cloned())
         .collect()
@@ -545,6 +548,10 @@ fn paths(r: &AppRenderer, rows: &[usize]) -> Vec<String> {
 pub(crate) fn delete(r: &mut AppRenderer) -> bool {
     if !offered(r) {
         return false;
+    }
+    if crate::trash::here(r) {
+        crate::trash::ask_delete(r);
+        return true;
     }
     let Some(rows) = take_rows(r) else {
         // A row without a box, in general mode: the program says what it makes of that.
@@ -585,10 +592,19 @@ fn copy_or_cut(r: &mut AppRenderer, cut: bool) -> bool {
     if !offered(r) {
         return false;
     }
+    let trash = crate::trash::here(r);
+    if trash && cut {
+        crate::trash::refuse(r);
+        return true;
+    }
     let Some(rows) = take_rows(r) else {
-        return !r.coordinate.is_general();
+        return trash || !r.coordinate.is_general();
     };
     let elems = elements(r, &rows);
+    if trash {
+        crate::trash::copy(r, &elems);
+        return true;
+    }
     if let [one] = elems.as_slice() {
         handlers::put_row_on_clipboard(r, raw(one));
     } else {
@@ -620,6 +636,10 @@ fn copy_or_cut(r: &mut AppRenderer, cut: bool) -> bool {
 pub(crate) fn paste(r: &mut AppRenderer) -> bool {
     if !offered(r) {
         return false;
+    }
+    if crate::trash::here(r) {
+        crate::trash::refuse(r);
+        return true;
     }
     if r.visual.is_some() {
         leave(r);
@@ -660,7 +680,9 @@ pub(crate) fn paste(r: &mut AppRenderer) -> bool {
 /// Whether Ctrl+V has anything for this list, or `None` where that is not for visual
 /// mode's programs to say.
 pub(crate) fn can_paste(r: &AppRenderer) -> Option<bool> {
-    if shows_files(r) {
+    if crate::trash::here(r) {
+        Some(false)
+    } else if shows_files(r) {
         Some(!r.file_clipboard_path.is_empty())
     } else if shows_lines(r) {
         Some(r.clipboard.is_some())
@@ -799,6 +821,10 @@ pub(crate) fn editing(r: &AppRenderer) -> bool {
 /// `i` and `a`: edit all checked rows, with the cursor at their start or end. The field
 /// is the row under the cursor, or the first checked one.
 pub fn edit(r: &mut AppRenderer, at_end: bool) {
+    if crate::trash::here(r) {
+        crate::trash::refuse(r);
+        return;
+    }
     let Some(checked) = rows_for_action(r) else {
         return;
     };
