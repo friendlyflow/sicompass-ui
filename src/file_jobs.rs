@@ -338,7 +338,8 @@ fn pump(r: &mut AppRenderer, tab: usize) {
         }
         for FileFailed { step, reason } in progress.failed {
             if let Some((_, name)) = job.steps.get(step as usize) {
-                job.failed.push((name.clone(), refusal_text(&reason)));
+                job.failed
+                    .push((name.clone(), failed_text(job.progress, name, &reason)));
             }
         }
         if !progress.ended {
@@ -771,6 +772,22 @@ fn show_message(r: &mut AppRenderer) {
         r.error_message = message;
         r.needs_redraw = true;
     }
+}
+
+/// "could not delete a.txt: permission denied", for a job that shows `progress`. Empty when
+/// the system gave no reason.
+fn failed_text(progress: &str, name: &str, why: &FileRefusal) -> String {
+    let why = refusal_text(why);
+    if why.is_empty() {
+        return why;
+    }
+    let key = match progress {
+        "job-copying" => "file-failed-paste",
+        "job-cutting" => "file-failed-cut",
+        "job-restoring" => "file-failed-restore",
+        _ => "file-failed-delete",
+    };
+    say(key, &[("name", name), ("err", &why)])
 }
 
 fn refusal_text(why: &FileRefusal) -> String {

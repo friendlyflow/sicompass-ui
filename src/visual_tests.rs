@@ -692,7 +692,7 @@ fn what_fails_is_told_and_the_others_go_through() {
     assert_eq!(f.names(), ["locked"]);
     assert_eq!(
         r.error_message,
-        "1 of 3 failed. locked: you may not change it"
+        "1 of 3 failed. could not delete locked: permission denied"
     );
     // The undo puts back the two that went.
     ctrl(&mut r, Keycode::Z);
@@ -704,7 +704,10 @@ fn what_fails_is_told_and_the_others_go_through() {
     plain(&mut r, Keycode::Delete);
     finish_jobs(&mut r);
     assert!(r.active_timeline().entries.is_empty());
-    assert_eq!(r.error_message, "locked: you may not change it");
+    assert_eq!(
+        r.error_message,
+        "could not delete locked: permission denied"
+    );
 }
 
 #[test]
@@ -757,7 +760,7 @@ fn what_could_not_be_cut_is_not_there_to_paste() {
     assert_eq!(f.names(), ["locked"]);
     assert_eq!(
         r.error_message,
-        "1 of 2 failed. locked: you may not change it"
+        "1 of 2 failed. could not cut locked: permission denied"
     );
     ctrl(&mut r, Keycode::V);
     finish_jobs(&mut r);
@@ -778,7 +781,7 @@ fn a_folder_is_not_copied_into_itself() {
     assert_eq!(names_in(&sub), ["x"]);
     assert_eq!(
         r.error_message,
-        "sub: a folder cannot be copied into itself"
+        "could not paste sub: a folder cannot be copied into itself"
     );
     assert!(r.active_timeline().entries.is_empty());
 }
