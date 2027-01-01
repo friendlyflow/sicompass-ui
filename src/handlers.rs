@@ -6697,8 +6697,9 @@ pub(crate) fn announce_text(r: &mut AppRenderer, text: &str) {
 /// insertion (clipboard paste or an IME commit) is announced as one run, masked
 /// to `*` per character in password fields. No-op on empty text.
 ///
-/// A key is always heard, and once. A screen reader that hears the keyboard says a single
-/// key itself if it is set to, and the app says it if not (`typing_echo`). In a field the
+/// A key is heard once. A screen reader that hears the keyboard says a single key itself if
+/// it is set to, and the app says it if not (`typing_echo`), unless the user turned that
+/// echo off in NVDA: then no key is said, a password's `*` included. In a field the
 /// screen reader reads, that is speech alone where it can be: the key is in braille already,
 /// in its place in the line, and a message would cover it. In a password field the screen
 /// reader stays silent on purpose and the `*` is all there is, and a paste or an IME commit
@@ -6709,6 +6710,9 @@ pub(crate) fn announce_typed_text(r: &mut AppRenderer, text: &str) {
         return;
     };
     if chars.next().is_none() {
+        if r.typing_echo.quiet() {
+            return;
+        }
         if !r.masks_input()
             && r.keys_heard_by_screen_reader
                 .load(std::sync::atomic::Ordering::Relaxed)
@@ -15243,6 +15247,33 @@ mod tests {
         handle_input(&mut r, "j");
         assert_eq!(announced_text(&r).as_deref(), Some("j"));
         assert!(asked.try_recv().is_err());
+    }
+
+    /// NVDA with "speak typed characters" off: the user wants no key said, so the app says
+    /// none either, in a field, in a search and in a password. A paste is still said.
+    #[test]
+    fn no_key_is_said_when_nvda_echo_is_off() {
+        let mut r = make_input_renderer("");
+        r.keys_heard_by_screen_reader
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        r.typing_echo.set(crate::typing_echo::Said::NOTHING, false);
+        r.typing_echo.set_quiet(true);
+        handle_input(&mut r, "h");
+        assert_eq!(announced_text(&r), None);
+        assert_eq!(r.input_buffer, "h", "it is still typed");
+
+        r.input_is_password = true;
+        handle_input(&mut r, "i");
+        assert_eq!(announced_text(&r), None);
+        r.input_is_password = false;
+
+        insert_pasted_text(&mut r, "XY");
+        assert_eq!(announced_text(&r).as_deref(), Some("XY"));
+        r.pending_announcement = None;
+
+        r.coordinate = Coordinate::ScrollSearch;
+        handle_input(&mut r, "j");
+        assert_eq!(announced_text(&r), None);
     }
 
     /// A paste is no key, so nothing else says it. Even one character.

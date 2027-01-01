@@ -1,7 +1,7 @@
 //! Which typed keys the screen reader says itself.
 //!
-//! A key typed in insert mode is always heard, and once. The screen reader says it when its
-//! own settings tell it to (Orca's key echo, NVDA's "speak typed characters"), and the app
+//! A key typed in insert mode is heard once. The screen reader says it when its own
+//! settings tell it to (Orca's key echo, NVDA's "speak typed characters"), and the app
 //! says it when they do not. So the app has to know those settings:
 //!
 //! * Linux: Orca answers on the session bus, and the key it leaves out is spoken through it
@@ -9,6 +9,8 @@
 //! * Windows: NVDA has no way to ask, so its `nvda.ini` is read. NVDA writes a change made
 //!   with a key (NVDA+2) there when its configuration is saved, which is at its exit unless
 //!   the user does it sooner, and a configuration profile or a portable copy is not looked at.
+//!   With "speak typed characters" off, the user wants no key said, so the app stays quiet
+//!   too (`TypingEcho::quiet`).
 //! * macOS: VoiceOver's setting is private to it, and it says nothing of what is typed into
 //!   or moved over in a text field of ours. So the field is no text field to it, and the app
 //!   says every character and every move, as for a screen reader that does not hear the keys.
@@ -117,6 +119,8 @@ pub struct TypingEcho {
     said: AtomicU8,
     /// The screen reader can be handed text to speak that leaves braille alone.
     speaks: AtomicBool,
+    /// The screen reader's echo is turned off, and the app says no key either.
+    quiet: AtomicBool,
     asks: OnceLock<mpsc::Sender<Ask>>,
 }
 
@@ -125,6 +129,7 @@ impl Default for TypingEcho {
         Self {
             said: AtomicU8::new(Said::EVERY_KEY.0),
             speaks: AtomicBool::new(false),
+            quiet: AtomicBool::new(false),
             asks: OnceLock::new(),
         }
     }
@@ -134,6 +139,16 @@ impl TypingEcho {
     /// Whether the screen reader says this character itself as it is typed.
     pub(crate) fn says(&self, typed: char, in_field: bool) -> bool {
         Said(self.said.load(Ordering::Relaxed)).says(typed, in_field)
+    }
+
+    /// Whether the user turned the screen reader's echo off, so that no typed key is said,
+    /// by it or by the app. Only NVDA's "speak typed characters" set to off is taken so.
+    pub(crate) fn quiet(&self) -> bool {
+        self.quiet.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_quiet(&self, quiet: bool) {
+        self.quiet.store(quiet, Ordering::Relaxed);
     }
 
     /// Have the screen reader speak `text` and leave braille as it is. `false` when it
@@ -304,6 +319,7 @@ mod reader {
             return;
         };
         echo.set(said, false);
+        echo.set_quiet(nvda && said == Said::NOTHING);
         keys_heard.store(nvda, Ordering::Relaxed);
     }
 
