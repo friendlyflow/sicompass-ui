@@ -2370,9 +2370,15 @@ mod tests {
             let mut channel = SpeechChannel::default();
             publish(&mut channel, &r);
             crate::handlers::announce_typed_text(&mut r, "c");
-            assert_eq!(publish(&mut channel, &r).trim_end_matches(PARITY_SENTINEL), "c");
+            assert_eq!(
+                publish(&mut channel, &r).trim_end_matches(PARITY_SENTINEL),
+                "c"
+            );
             crate::handlers::handle_text_cursor_left(&mut r);
-            assert_eq!(publish(&mut channel, &r).trim_end_matches(PARITY_SENTINEL), "b");
+            assert_eq!(
+                publish(&mut channel, &r).trim_end_matches(PARITY_SENTINEL),
+                "b"
+            );
         }
     }
 }

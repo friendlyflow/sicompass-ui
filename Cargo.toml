@@ -3,7 +3,7 @@
 # (`tag = "vX.Y.Z"`, see the release skill), which is the whole distribution.
 publish = false
 name = "sicompass-ui"
-version = "0.2.13"
+version = "0.2.14"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "The Vulkan/SDL3 list renderer shared by sicompass and its login greeter"
@@ -46,7 +46,7 @@ bundled-sdl3 = ["sdl3/build-from-source-static"]
 # was split out. Keep them in step with sicompass's `[workspace.dependencies]`,
 # or cargo builds two copies of a crate into the app.
 [dependencies]
-sicompass-sdk = { version = "0.9.21", features = ["system-fonts"] }
+sicompass-sdk = { version = "0.9.22", features = ["system-fonts"] }
 async-trait = "0.1"
 
 serde = { version = "1", features = ["derive"] }
@@ -136,10 +136,3 @@ accesskit_consumer = "0.39"
 #
 # [patch.crates-io]
 # sicompass-sdk = { path = "../sicompass-plugin-sdk" }
-
-# TEMPORARY, until the sicompass-sdk after 0.9.21 is on crates.io: the SDK commit with
-# plugin protocol 1.11 (visual mode, file jobs, trash mode, the meta of a list). By git rev, so CI can fetch it. Remove it
-# at the SDK release, together with the same patch in the sibling repos.
-[patch.crates-io]
-sicompass-sdk = { git = "https://github.com/friendlyflow/sicompass-plugin-sdk", rev = "6c47e4a01dd6ee25121af2f8aac65f24ee203235" }
-

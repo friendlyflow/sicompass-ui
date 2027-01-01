@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.14
 
 - VoiceOver speaks again what the app says: a typed character, a move in a field, a mode change, a message. Since accesskit_macos 0.27 its one live region was silent. A row is still said once, when you move to it.
 - VoiceOver says the row sicompass opens on. It said it only after the first move.
