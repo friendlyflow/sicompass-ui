@@ -129,10 +129,18 @@ pub fn is_walk_row(item: &RenderListItem) -> bool {
 
 /// Before an extended search is built from where the cursor is now: Ctrl+F,
 /// and a step left or right inside the search. Starts the active provider's
-/// walk, or else loads the levels below the way scroll mode does.
+/// walk, or else loads the levels below the way scroll mode does. On the list of
+/// programs it fetches the rows of each that has none yet, which starts the plugins that
+/// were not opened in this tab.
 pub fn prepare(r: &mut AppRenderer) {
     stop(r);
-    if r.search_in_manual || r.current_id.depth() < 2 {
+    if r.search_in_manual {
+        return;
+    }
+    if r.current_id.depth() < 2 {
+        for idx in 0..r.providers.len() {
+            crate::provider::fetch_empty_program(r, idx);
+        }
         return;
     }
     let Some(idx) = crate::provider::active_provider_index(r).filter(|&i| i < r.providers.len())

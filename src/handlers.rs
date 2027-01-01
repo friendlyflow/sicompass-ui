@@ -8448,11 +8448,15 @@ pub fn handle_ctrl_f(r: &mut AppRenderer) {
             // Double-tap: reset to root of current provider
             let now = sdl_ticks();
             if now.saturating_sub(r.last_keypress_time) <= DELTA_MS {
-                // The provider's path stays where the search began, so nothing
-                // is fetched from up here: the search covers what is loaded.
+                // The provider's path stays where the search began, so it does no
+                // walk from up here: the search covers what is loaded, and the
+                // first rows of the other programs.
                 crate::live_search::stop(r);
                 while r.current_id.depth() > r.top_depth() {
                     r.current_id.pop();
+                }
+                if r.current_id.depth() < 2 {
+                    crate::live_search::prepare(r);
                 }
                 r.input_buffer.clear();
                 r.cursor_position = 0;
@@ -12854,6 +12858,84 @@ mod tests {
         assert_eq!(r.coordinate, Coordinate::ExtendedSearch);
         assert!(fetched.lock().unwrap().is_empty());
         assert_eq!(r.total_list.len(), 4, "only the level already open");
+    }
+
+    /// The cursor is in the first of two programs, and nobody went into the second yet:
+    /// its row is empty. The logs are of what each was asked to fetch.
+    #[allow(clippy::type_complexity)]
+    fn two_programs() -> (
+        AppRenderer,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        fn unopened(path: &str) -> Vec<FfonElement> {
+            match path {
+                "/" => vec![FfonElement::new_str("row of the unopened")],
+                _ => Vec::new(),
+            }
+        }
+        let (mut r, opened) = lazy_renderer(folders, false);
+        let fetched = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        r.ffon.push(FfonElement::new_obj("second"));
+        r.providers.push(Box::new(LazyTree {
+            path: "/".to_owned(),
+            levels: unopened,
+            allows: true,
+            fetched: fetched.clone(),
+        }));
+        (r, opened, fetched)
+    }
+
+    fn finds_the_unopened_row(r: &AppRenderer) -> bool {
+        labels(r).iter().any(|l| l.contains("row of the unopened"))
+    }
+
+    #[test]
+    fn ctrl_f_on_the_list_of_programs_looks_in_the_ones_not_opened_yet() {
+        let (mut r, opened, fetched) = two_programs();
+        r.current_id.pop();
+        list::create_list_current_layer(&mut r);
+        handle_ctrl_f(&mut r);
+        assert!(finds_the_unopened_row(&r), "{:?}", labels(&r));
+        assert_eq!(*fetched.lock().unwrap(), ["/"]);
+        assert!(opened.lock().unwrap().is_empty(), "its rows were there");
+
+        // Its rows are there from now on.
+        handle_escape(&mut r);
+        handle_ctrl_f(&mut r);
+        assert!(finds_the_unopened_row(&r));
+        assert_eq!(fetched.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_search_in_one_program_leaves_the_others_alone_until_it_gets_to_the_list() {
+        // With Left, out of the program.
+        let (mut r, _, fetched) = two_programs();
+        handle_ctrl_f(&mut r);
+        assert!(!finds_the_unopened_row(&r));
+        assert!(fetched.lock().unwrap().is_empty());
+        handle_search_left(&mut r);
+        assert_eq!(r.current_id.depth(), 1);
+        assert!(finds_the_unopened_row(&r), "{:?}", labels(&r));
+
+        // With Ctrl+F twice.
+        let (mut r, _, fetched) = two_programs();
+        handle_ctrl_f(&mut r);
+        handle_ctrl_f(&mut r);
+        assert_eq!(r.current_id.depth(), 1);
+        assert!(finds_the_unopened_row(&r), "{:?}", labels(&r));
+        assert_eq!(*fetched.lock().unwrap(), ["/"]);
+    }
+
+    #[test]
+    fn simple_search_on_the_list_of_programs_opens_none() {
+        let (mut r, _, fetched) = two_programs();
+        r.current_id.pop();
+        list::create_list_current_layer(&mut r);
+        handle_tab(&mut r);
+        assert_eq!(r.coordinate, Coordinate::SimpleSearch);
+        handle_escape(&mut r);
+        assert!(fetched.lock().unwrap().is_empty());
     }
 
     /// What a provider's walk is told and asked, for the tests below.

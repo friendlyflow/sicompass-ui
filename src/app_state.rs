@@ -1931,6 +1931,19 @@ impl AppRenderer {
     /// provider's current path) and set `self.current_id` to `current_id`
     /// clamped to the rebuilt tree.
     pub fn rebuild_and_clamp(&mut self, provider_path: &str, current_id: IdArray) {
+        // A program nobody went into in this tab has no rows yet (a plugin the app has
+        // not started). On the list of programs it stays so, and starts where it starts
+        // once the user goes in. Inside it the rows are needed, and come before its path
+        // is looked at, which is only sure once it runs.
+        if let Some(idx) = current_id.get(0) {
+            if current_id.depth() >= 2 {
+                crate::provider::fetch_empty_program(self, idx);
+            } else if crate::provider::has_no_rows(self, idx) {
+                self.list_index = idx;
+                self.current_id = current_id;
+                return;
+            }
+        }
         // Rebuild the saved provider's FFON tree at full depth so a deep
         // `current_id` still resolves into it (see `deep_rebuild_provider_tree`).
         let mut current_id = current_id;
@@ -3128,6 +3141,30 @@ mod tests {
         r.rebuild_and_clamp("/list/entry", saved);
         assert_eq!(r.current_id.as_slice(), &[0, 0, 1, 1]);
         assert_eq!(r.providers[0].current_path(), "/list/entry");
+    }
+
+    /// A tab saved on the first level of a program nobody went into yet in this run: the
+    /// path is where the program starts, so nothing but the empty row says it is not there.
+    #[test]
+    fn a_restore_into_a_program_with_no_rows_yet_fetches_them() {
+        let mut r = AppRenderer::new();
+        r.providers.push(Box::new(Loads {
+            path: "/".to_owned(),
+            loaded: true,
+        }));
+        r.ffon.push(FfonElement::new_obj("loads"));
+        let mut saved = IdArray::new();
+        saved.push(0);
+
+        // On the list of programs: it is not gone into.
+        r.rebuild_and_clamp("/list", saved.clone());
+        assert_eq!(r.current_id.as_slice(), &[0]);
+        assert!(r.ffon[0].as_obj().unwrap().children.is_empty());
+
+        saved.push(0);
+        r.rebuild_and_clamp("/", saved);
+        assert_eq!(r.current_id.as_slice(), &[0, 0], "still in the program");
+        assert_eq!(r.ffon[0].as_obj().unwrap().children.len(), 1);
     }
 
     // --- Custom titlebar button geometry ---

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A program's row in the list may be empty until the user goes into it, so an app can start a program only then. A tab restored inside such a program, or opened with Ctrl+T, fetches its rows first, and Ctrl+F on the list of programs fetches those of every program that has none yet.
 - Insert scroll mode: a field taller than the window can be edited. The text scrolls along with the caret, and the wheel scrolls it without moving the caret. `i` and `a` open it by themselves on such a field, and the header, the screen reader and the modes manual name it. The caret went off the bottom of the window.
 - Ctrl+F in such a field scrolls to the match.
 - Home, End, Shift+Home and Shift+End in a field go to the start and end of the line on screen. In a text that wraps they went to the start and end of the whole paragraph. Ctrl+Home and Ctrl+End are the whole text, as before.

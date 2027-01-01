@@ -263,6 +263,35 @@ pub fn refresh_all_provider_root_keys(renderer: &mut AppRenderer) {
     }
 }
 
+/// Whether nobody went into the program at `idx` in the list yet (or it has nothing to
+/// show): its row is empty.
+pub(crate) fn has_no_rows(renderer: &AppRenderer, idx: usize) -> bool {
+    renderer
+        .ffon
+        .get(idx)
+        .and_then(|e| e.as_obj())
+        .is_some_and(|o| o.children.is_empty())
+}
+
+/// Fetch the rows of the program at `idx` in the list when it has none yet.
+///
+/// The app leaves a plugin's row empty until the user goes into it, because fetching is
+/// what starts the plugin. What goes into a program without the Right key, or looks in all
+/// of them, comes here first. A fetch that fails leaves the row empty. Why it failed stays
+/// with the provider (`take_error`).
+pub(crate) fn fetch_empty_program(renderer: &mut AppRenderer, idx: usize) {
+    if !has_no_rows(renderer, idx) {
+        return;
+    }
+    let Some(provider) = renderer.providers.get_mut(idx) else {
+        return;
+    };
+    let children = provider.fetch();
+    if let Some(row) = renderer.ffon.get_mut(idx).and_then(|e| e.as_obj_mut()) {
+        row.children = children;
+    }
+}
+
 /// Seed the `i` insert placeholder into an empty level, so every path that
 /// materializes a container agrees on what "no children" looks like.
 ///
