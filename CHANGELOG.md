@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- VoiceOver speaks again what the app says: a typed character, a move in a field, a mode change, a message. Since accesskit_macos 0.27 its one live region was silent. A row is still said once, when you move to it.
+- VoiceOver says the row sicompass opens on. It said it only after the first move.
 - There can be 128 tabs. One more closes the one used longest ago, and the header and the screen reader say which. A tab in which a program runs is passed over, unless one runs in every other tab. Goto mode closes it at Enter, so Escape there loses nothing. An embedder that restores more calls `handlers::close_oldest_tabs`.
 - A tab keeps its last 128 steps to undo. It was 1024.
 - Escape out of an edit takes what was typed out of the undo history, also when the history is full and when something was undone just before. It stayed there. Escape without having typed keeps what can be redone.
@@ -44,8 +46,8 @@
 - The arrow before the name of the parent is said, and shown in braille, as `la` where it was `arrow left`.
 - Keys that said nothing in insert mode now speak. Up and Down say the line the caret lands on. Shift+Up, Shift+Down, Shift+Home and Shift+End say what they passed over. Delete says the character it took, and Backspace and Delete on a selection say what went. A password field says a `*` for each character.
 - On a Linux desktop that lets Orca hear the keyboard, the field you type in is a real text field to Orca, with its text, lines, cursor and selection. Orca's echo by character, word and sentence works, where only echo by key did. Orca says the moves and deletes in the field too, by its own rules, and the app no longer says them there. A hidden password is never handed over.
-- The field you type in is a real text field to NVDA and VoiceOver as well. On Windows that is while NVDA runs, another screen reader there gets what it got before.
-- A key typed in insert mode is always heard, whatever the screen reader's echo is set to. The app asks Orca which keys it says, reads it from NVDA's configuration, and says the ones they leave out. With VoiceOver it says every character. In Orca the key is spoken only, and braille keeps showing the field. The two searches that are typed over a text (in scroll mode and in a field) do the same, where Orca with key echo off left them silent.
+- The field you type in is a real text field to NVDA as well, while NVDA runs. Another screen reader on Windows gets what it got before.
+- A key typed in insert mode is always heard, whatever the screen reader's echo is set to. The app asks Orca which keys it says, reads it from NVDA's configuration, and says the ones they leave out. With VoiceOver it says every character, and the character, word or line a move goes to or over. In Orca the key is spoken only, and braille keeps showing the field. The two searches that are typed over a text (in scroll mode and in a field) do the same, where Orca with key echo off left them silent.
 - Opening a field says what is in the input, and no longer the rest of its row.
 
 ## 0.2.13

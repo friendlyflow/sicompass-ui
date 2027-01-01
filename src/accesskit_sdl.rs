@@ -95,15 +95,13 @@ impl Spoken {
 
 /// Picks what the single macOS live region should carry each frame.
 ///
-/// Two sources compete.  `speak_current_element` and friends push through
-/// `pending_announcement`, but only in the filter modes (search / command /
-/// extended search); in normal mode a selection change is visible *only* as a
-/// new element label.  Publishing both through separate live regions would
-/// speak the item twice in filter modes, so one channel picks between them:
+/// It carries the app's own messages only (`pending_announcement`: a typed
+/// character, a caret move, a mode change, a search landing on a row). The row
+/// itself is not put there: VoiceOver reads the focused anchor again when its
+/// title changes, so a row published here as well would be said twice.
 ///
-/// 1. a `pending_announcement` we have not published yet wins;
-/// 2. otherwise a changed element label is published;
-/// 3. otherwise the previous value is republished verbatim, so nothing fires.
+/// 1. a `pending_announcement` we have not published yet is published;
+/// 2. otherwise the previous value is republished verbatim, so nothing fires.
 ///
 /// `pending_announcement` is never cleared by its producers, which is why it is
 /// compared against the last one published rather than merely tested for
@@ -112,12 +110,6 @@ impl Spoken {
 #[derive(Clone, Default, Debug)]
 struct SpeechChannel {
     last_announcement: Option<String>,
-    /// The element label as of the last frame.  Tracked separately from
-    /// `published` because the two sources interleave: after an announcement is
-    /// published, comparing the element label against `published` would make an
-    /// *unchanged* label look new and re-read the whole list item.  In Insert
-    /// mode that fires on every keystroke, burying the typed-character echo.
-    last_element: String,
     published: Spoken,
 }
 
@@ -128,8 +120,6 @@ impl SpeechChannel {
     /// while the adapter is still inactive.
     fn next(&self, renderer: &AppRenderer) -> Self {
         let announcement = renderer.pending_announcement.clone();
-        let (element_label, element_content) = current_element(renderer);
-        let ui_locale = sicompass_sdk::localize::current_locale();
 
         // 1. A new announcement. App-generated, so tagged with the UI locale.
         if let Some(text) = &announcement
@@ -138,32 +128,16 @@ impl SpeechChannel {
         {
             return Self {
                 last_announcement: announcement.clone(),
-                last_element: element_label,
                 published: Spoken {
                     value: text.clone(),
-                    lang: ui_locale,
+                    lang: sicompass_sdk::localize::current_locale(),
                 },
             };
         }
 
-        // 2. A genuinely changed element label. Compared against the previous
-        //    label rather than against what was last published: an announcement
-        //    published in between must not make an unchanged label look new.
-        if !element_label.is_empty() && element_label != self.last_element {
-            return Self {
-                last_announcement: announcement,
-                published: Spoken {
-                    lang: detect_language(&element_content).unwrap_or(ui_locale),
-                    value: element_label.clone(),
-                },
-                last_element: element_label,
-            };
-        }
-
-        // 3. Nothing new to say.
+        // 2. Nothing new to say.
         Self {
             last_announcement: announcement,
-            last_element: element_label,
             published: self.published.clone(),
         }
     }
@@ -265,15 +239,16 @@ impl AccessKitAdapter {
                 }
                 return None;
             }
-            // Nothing to say yet, so the live region starts without a value.
             let channel = SpeechChannel::default();
-            let initial_tree = build_tree_macos(renderer, "", "");
+            // No initial tree: VoiceOver first gets AccessKit's placeholder, and
+            // the first real tree (the next frame) comes with a focus event for
+            // the anchor, which is what makes VoiceOver say the row the app opens
+            // on. Handed a tree at once, it took it in silence and said the row
+            // only after the first move.
             let adapter = unsafe {
                 accesskit_macos::SubclassingAdapter::for_window(
                     ns_window,
-                    ActivationHandlerImpl {
-                        initial_tree: Some(initial_tree),
-                    },
+                    ActivationHandlerImpl { initial_tree: None },
                     ActivateHandler,
                 )
             };
@@ -974,23 +949,25 @@ fn finish_tree(
 // sicompass exposes no accessibility tree: it tells the screen reader what to
 // say rather than publishing a navigable structure.  On AT-SPI and UIA that
 // works by mutating one pinned node's *label*, which Orca and NVDA speak.
-// NSAccessibility honours neither half of that:
+// On macOS:
 //
-// * A label-only change posts `NSAccessibilityTitleChanged`, which VoiceOver
-//   does not re-speak, and `focus_moved` only fires when the focused node *id*
-//   changes — which it never does here.
-// * Live-region announcements are gated on the node's `value`, never its label
-//   (`accesskit_macos::event::EventGenerator`), so a label-only live region is
-//   silent.
+// * The row is the focused anchor's label. A change of it posts
+//   `NSAccessibilityTitleChanged`, and VoiceOver reads the focused anchor
+//   again, so moving between rows is spoken by that alone.
+// * Everything else the app says (a typed character, a caret move, a mode
+//   change) goes through one live region. Since accesskit_macos 0.27 a live
+//   region is announced by its label, which for `Role::Label` is its `value`
+//   (`NodeWrapper::label`), so the live region is a `Role::Label` whose value
+//   becomes `NSAccessibilityAnnouncementRequested`.
+// * The edited field stays that same anchor (`typing_echo` never says on macOS
+//   that VoiceOver hears the keys): VoiceOver says nothing of the caret in a
+//   text field of ours, so the app says the keys and the moves itself.
 //
-// So macOS gets its own tree: everything spoken goes through a single
-// live-region `value`, which becomes `NSAccessibilityAnnouncementRequested`.
-// `ELEMENT_ID` remains as a focusable anchor — `accesskit_macos` stays in
-// `State::Inactive`, generating no events at all, until VoiceOver first queries
-// the subclassed view, so there has to be something focusable for it to find.
-// The anchor deliberately carries no `value`: that would post an extra
-// `NSAccessibilityValueChanged` for the focused node on top of the
-// announcement, and VoiceOver may speak both.
+// `accesskit_macos` stays in `State::Inactive`, generating no events at all,
+// until VoiceOver first queries the subclassed view, so there has to be
+// something focusable for it to find. The anchor deliberately carries no
+// `value`: that would post an extra `NSAccessibilityValueChanged` for the
+// focused node on top of the announcement, and VoiceOver may speak both.
 
 /// Build the macOS accessibility tree.
 ///
@@ -1034,7 +1011,8 @@ fn build_tree_macos(renderer: &AppRenderer, spoken: &str, spoken_lang: &str) -> 
     }
 
     // ---- The one announcement channel --------------------------------------
-    let mut ann = Node::new(Role::ListItem);
+    // A label, whose value is what accesskit_macos announces of it.
+    let mut ann = Node::new(Role::Label);
     ann.set_live(Live::Polite);
     ann.set_language(if spoken_lang.is_empty() {
         ui_locale
@@ -2174,9 +2152,10 @@ mod tests {
         fn announcement_node_carries_value_and_anchor_does_not() {
             let r = make_renderer_with_list(&["a"]);
             let tree = build_tree_macos(&r, "hello", "en");
-            // The value is what accesskit_macos turns into
-            // NSAccessibilityAnnouncementRequested; a label alone is silent.
+            // accesskit_macos announces a live region by its label, and a
+            // `Role::Label`'s label is its value.
             assert_eq!(announcement_value(&tree).as_deref(), Some("hello"));
+            assert_eq!(tree.nodes[2].1.role(), Role::Label);
             assert_eq!(tree.nodes[2].1.live(), Some(Live::Polite));
             // The anchor stays label-only: a value there would post an extra
             // NSAccessibilityValueChanged for the focused node.
@@ -2222,13 +2201,33 @@ mod tests {
             assert_eq!(publish(&mut channel, &r), expected);
         }
 
+        /// VoiceOver reads the row from the anchor's title change: the live
+        /// region saying it too would say every row twice.
         #[test]
-        fn changed_element_label_is_published_without_an_announcement() {
+        fn a_row_move_puts_nothing_in_the_live_region() {
             let mut r = make_renderer_with_list(&["first", "second"]);
             let mut channel = SpeechChannel::default();
-            assert_eq!(publish(&mut channel, &r), "first");
+            assert_eq!(publish(&mut channel, &r), "");
             r.list_index = 1;
-            assert_eq!(publish(&mut channel, &r), "second");
+            assert_eq!(publish(&mut channel, &r), "");
+            let tree = build_tree_macos(&r, "", "");
+            assert_eq!(tree.nodes[1].1.label(), Some("second"));
+        }
+
+        /// What VoiceOver gets is what accesskit_macos 0.27 announces: the
+        /// live region's label, as the consumer works it out.
+        #[test]
+        fn the_live_region_is_announced_by_what_it_carries() {
+            let r = make_renderer_with_list(&["a"]);
+            let tree = accesskit_consumer::Tree::new(build_tree_macos(&r, "hello", "en"), true);
+            let state = tree.state();
+            let ann = state
+                .root()
+                .children()
+                .find(|n| n.live() != Live::Off)
+                .expect("the live region");
+            assert!(ann.label_comes_from_value());
+            assert_eq!(ann.value().as_deref(), Some("hello"));
         }
 
         #[test]
@@ -2282,12 +2281,13 @@ mod tests {
             // prefix and drops it, which would obscure what this test checks.
             let mut r = make_renderer_with_list(&["alpha"]);
             let mut channel = SpeechChannel::default();
-            // Settle on the element label first, as normal-mode navigation does.
-            assert_eq!(publish(&mut channel, &r), "alpha");
+            // Settle first, as normal-mode navigation does.
+            assert_eq!(publish(&mut channel, &r), "");
 
             r.speak_mode_change(None);
             let spoken = publish(&mut channel, &r);
             assert_ne!(spoken, "alpha");
+            assert!(!spoken.is_empty());
             // The next frames must republish it verbatim, not the list item.
             assert_eq!(publish(&mut channel, &r), spoken);
             assert_eq!(publish(&mut channel, &r), spoken);
@@ -2343,15 +2343,36 @@ mod tests {
 
         #[test]
         fn stale_announcement_does_not_resurface_after_navigation() {
-            // pending_announcement is never cleared, so it must not win again
-            // once a later element change has been published.
+            // pending_announcement is never cleared, so after a move it must
+            // stay what was already published: the same value posts nothing.
             let mut r = make_renderer_with_list(&["alpha", "beta"]);
             r.speak_mode_change(None);
             let mut channel = SpeechChannel::default();
             let mode = publish(&mut channel, &r);
             r.list_index = 1;
-            assert_eq!(publish(&mut channel, &r), "beta");
-            assert_ne!(publish(&mut channel, &r), mode);
+            assert_eq!(publish(&mut channel, &r), mode);
+            assert_eq!(publish(&mut channel, &r), mode);
+        }
+
+        /// VoiceOver says nothing of the caret in a text field of ours, so on
+        /// macOS the field stays the anchor and the app says the moves.
+        #[test]
+        fn the_app_says_the_keys_and_the_moves_in_a_field() {
+            let mut r = make_renderer_with_list(&["- <input>x</input>"]);
+            r.coordinate = Coordinate::Insert;
+            r.input_buffer = "ab".to_owned();
+            r.cursor_position = 2;
+            let echo = std::sync::Arc::new(crate::typing_echo::TypingEcho::default());
+            echo.start(&r.keys_heard_by_screen_reader);
+            assert!(!r.screen_reader_reads_field());
+            assert_eq!(build_tree_macos(&r, "", "").focus, ELEMENT_ID);
+
+            let mut channel = SpeechChannel::default();
+            publish(&mut channel, &r);
+            crate::handlers::announce_typed_text(&mut r, "c");
+            assert_eq!(publish(&mut channel, &r).trim_end_matches(PARITY_SENTINEL), "c");
+            crate::handlers::handle_text_cursor_left(&mut r);
+            assert_eq!(publish(&mut channel, &r).trim_end_matches(PARITY_SENTINEL), "b");
         }
     }
 }

@@ -9,8 +9,9 @@
 //! * Windows: NVDA has no way to ask, so its `nvda.ini` is read. NVDA writes a change made
 //!   with a key (NVDA+2) there when its configuration is saved, which is at its exit unless
 //!   the user does it sooner, and a configuration profile or a portable copy is not looked at.
-//! * macOS: VoiceOver's setting is private to it. It says words unless told otherwise, so
-//!   the app says every character.
+//! * macOS: VoiceOver's setting is private to it, and it says nothing of what is typed into
+//!   or moved over in a text field of ours. So the field is no text field to it, and the app
+//!   says every character and every move, as for a screen reader that does not hear the keys.
 //!
 //! The asking happens on a thread of its own, so a stuck screen reader never holds up a key.
 
@@ -174,11 +175,11 @@ impl TypingEcho {
             let keys_heard = Arc::clone(keys_heard);
             std::thread::spawn(move || reader::answer(&asked, &echo, &keys_heard));
         }
-        // VoiceOver takes a text field as the other two do, and hears every key.
+        // VoiceOver is not told the keys are heard: the app says them, and the moves.
         #[cfg(target_os = "macos")]
         {
             self.set(Said::NOTHING, false);
-            keys_heard.store(true, Ordering::Relaxed);
+            keys_heard.store(false, Ordering::Relaxed);
         }
     }
 }
