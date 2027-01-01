@@ -2169,11 +2169,24 @@ fn update_view(app: &mut AppState) {
     let is_extended_search = app.renderer.coordinate == Coordinate::ExtendedSearch;
     let list_index = app.renderer.list_index.min(row_count.saturating_sub(1));
     let list_viewport_h = available_lines as f32 * line_height as f32;
+    // The field being edited, scrolled inside its row: see `layout::FieldView`.
+    let mut field_view = if renders_insert_buffer {
+        app.renderer.field_view
+    } else {
+        crate::layout::FieldView::default()
+    };
+    let mut field_lines = 0;
+    // In the element search the caret is the query's, and the field keeps its own.
+    let field_caret = if in_input_search {
+        app.renderer.input_search_origin_cursor
+    } else {
+        insert_cursor
+    };
     // ---- The rows on screen, each measured once -----------------------------
     // The scrolling, the placing, the selection and the draw below all read these. A row
     // is only looked at when it is on screen or close to it: a folder can hold a hundred
     // thousand, and this runs for every key.
-    let (start_index, list_items, shapes, measured) = {
+    let (start_index, list_items, shapes, measured, field_first) = {
         let fr = match app.font_renderer.as_ref() {
             Some(f) => f,
             None => return,
@@ -2192,6 +2205,7 @@ fn update_view(app: &mut AppState) {
                 index: list_index,
                 prefix: insert_prefix.as_str(),
                 buffer: insert_buf.as_str(),
+                suffix: insert_suffix.as_str(),
             }),
             boxes: Some(crate::layout::BoxEnv {
                 sheets: &app.renderer.sheets,
@@ -2241,10 +2255,47 @@ fn update_view(app: &mut AppState) {
                 scroll_offset,
             )
         };
+        // A field taller than the list's area scrolls inside its row, so that the caret,
+        // or the match of a search in it, is on screen. It is then the first row drawn.
+        let (start, field_first) = if renders_insert_buffer && row_count > 0 {
+            let at = if in_input_search && !mask_password {
+                handlers::input_search_matches(&app.renderer)
+                    .get(app.renderer.input_search_current_match)
+                    .map_or(field_caret, |&(off, _)| off)
+            } else {
+                field_caret
+            };
+            let flow = field_flow(
+                fr,
+                &insert_prefix,
+                &insert_buf,
+                &insert_suffix,
+                scale,
+                item_max_w,
+            );
+            let lines = flow.lines_to_show(at, available_lines);
+            field_lines = flow.total_lines();
+            field_view.follow(
+                lines,
+                crate::layout::FieldSeen {
+                    at,
+                    text_len: insert_buf.len(),
+                    lines: field_lines,
+                    fit: available_lines,
+                },
+            );
+            match field_view.first {
+                0 => (start, 0),
+                first => (list_index, first),
+            }
+        } else {
+            (start, 0)
+        };
+        let field_scroll = field_first as f32 * line_height as f32;
         // Down to the bottom of the window, and two screens either way for PgUp and PgDn,
         // which page by the heights the last frame saw.
         let mut end = start;
-        let mut below = 0.0;
+        let mut below = -field_scroll;
         while end < row_count && below <= win_h {
             below += height(end);
             end += 1;
@@ -2265,8 +2316,16 @@ fn update_view(app: &mut AppState) {
         on_screen.split_off(&end);
         let (items, shapes): (Vec<ListItem>, Vec<crate::layout::RowShape>) =
             on_screen.into_values().unzip();
-        (start, items, shapes, measured)
+        (start, items, shapes, measured, field_first)
     };
+    app.renderer.field_view = field_view;
+    if renders_insert_buffer {
+        let tall = field_lines > available_lines;
+        // The header names the mode, and is already made.
+        app.renderer.needs_redraw |= app.renderer.field_is_tall != tall;
+        app.renderer.field_is_tall = tall;
+    }
+    let field_scroll = field_first as f32 * line_height as f32;
     app.renderer.scroll_offset_exact = false;
     app.renderer.scroll_offset = start_index as i32;
 
@@ -2274,7 +2333,7 @@ fn update_view(app: &mut AppState) {
     let rows = crate::layout::place_rows(
         &shapes,
         0,
-        first_item_y,
+        first_item_y - field_scroll,
         win_h,
         text_x + list_indent_px + max_prefix_px,
         (max_prefix_px + item_max_w + 20.0).min(win_w - content_x - list_indent_px),
@@ -2654,6 +2713,9 @@ fn update_view(app: &mut AppState) {
     let mut captured_elem_x: f32 = 0.0;
     let mut captured_elem_base_x: f32 = 0.0;
     let mut captured_elem_y: f32 = 0.0;
+    let mut field_drawn = false;
+    // How many of the edited field's own lines are scrolled up behind the header.
+    let mut field_hidden = 0;
     // The edited field's visual lines, shared by the selection pass below and,
     // through the renderer, by Up/Down. Empty when no field is drawn.
     let mut captured_lines: Vec<sicompass_sdk::input::InputLine> = Vec::new();
@@ -2763,7 +2825,14 @@ fn update_view(app: &mut AppState) {
         // Draw graphical indicator (radio/checkbox) and compute x shift.
         // When any item has an indicator, all items shift their text right by the
         // same indicator_width so prefixes align across the entire list.
-        if let Some(rr) = app.rect_renderer.as_mut() {
+        let scrolled_lines = if *is_selected && renders_insert_buffer {
+            field_first
+        } else {
+            0
+        };
+        if scrolled_lines == 0
+            && let Some(rr) = app.rect_renderer.as_mut()
+        {
             render_toggle_indicator(
                 rr,
                 label,
@@ -3129,32 +3198,37 @@ fn update_view(app: &mut AppState) {
             }
         } else if let Some(fr) = app.font_renderer.as_mut() {
             if *is_selected && renders_insert_buffer {
-                // Render prefix (non-editable, no highlight)
-                let pfx_w = if !insert_prefix.is_empty() {
-                    let w = fr.measure_text_width(&insert_prefix, scale);
-                    fr.prepare_text_for_rendering(
-                        &insert_prefix,
-                        text_prefix_x,
-                        item_y,
-                        scale,
-                        p.text,
-                    );
-                    w
-                } else {
-                    0.0
-                };
+                let buf = insert_buf.as_str();
+                let lh = line_height as f32;
+                // The label, wrapped, the buffer after it, and the text after that. Same flow the height
+                // reservation above reads, and the caret below has where it starts, so
+                // all three stay in step.
+                let FieldFlow {
+                    label: label_lines,
+                    first_line,
+                    first_x: pfx_w,
+                    segs,
+                    after,
+                } = field_flow(fr, &insert_prefix, buf, &insert_suffix, scale, item_max_w);
+                // Non-editable, no highlight. They scroll away with the field.
+                let label_lines = label_lines.iter().enumerate().map(|(n, l)| (n, 0.0, l));
+                let after_lines = after.iter().map(|(n, x, l)| (*n, *x, l));
+                for (n, x, line) in label_lines.chain(after_lines) {
+                    let y = item_y + n as f32 * lh;
+                    if n >= field_first && y - ascender * scale < win_h {
+                        fr.prepare_text_for_rendering(line, text_prefix_x + x, y, scale, p.text);
+                    }
+                }
                 let after_prefix_x = text_prefix_x + pfx_w;
+                let field_y = item_y + first_line as f32 * lh;
+                let hidden = field_first.saturating_sub(first_line);
                 // Store positions for caret/selection rendering
                 captured_elem_x = after_prefix_x;
                 captured_elem_base_x = text_prefix_x;
-                captured_elem_y = item_y;
+                captured_elem_y = field_y;
+                field_hidden = hidden;
+                field_drawn = true;
 
-                // Render input buffer — wrapped, with the border round only the
-                // buffer. Same segmentation the height reservation above and
-                // the caret below use, so all three stay in step.
-                let buf = insert_buf.as_str();
-                let lh = line_height as f32;
-                let segs = insert_buf_segments(fr, buf, scale, pfx_w, item_max_w);
                 // A masked password's bytes do not line up with the real
                 // buffer's, so its layout is not handed to Up/Down.
                 if !mask_password {
@@ -3194,7 +3268,11 @@ fn update_view(app: &mut AppState) {
                         text_x: after_prefix_x,
                         text_right: right,
                         last_line_right: last_end,
-                        suffix_right: last_end + blank(&insert_suffix),
+                        // What goes on below the field is not beside it.
+                        suffix_right: after
+                            .first()
+                            .filter(|&&(n, _, _)| n == first_line + last)
+                            .map_or(last_end, |(_, _, text)| last_end + blank(text)),
                         gap_before: blank(
                             &insert_prefix[insert_prefix.trim_end_matches(' ').len()..],
                         ),
@@ -3207,9 +3285,22 @@ fn update_view(app: &mut AppState) {
                     row_style.ring + crate::text::TEXT_PADDING,
                 );
                 if let Some(rr) = app.rect_renderer.as_mut() {
-                    let top =
-                        item_y - ascender * scale - crate::text::TEXT_PADDING - row_style.room;
-                    let height = segs.len().max(1) as f32 * lh + 2.0 * row_style.room;
+                    // Round the lines from the top of the list down, when it is scrolled.
+                    // Under a line of the label it keeps clear of that line's letters.
+                    let room_above = if field_first < first_line {
+                        -0.5 * crate::text::TEXT_PADDING
+                    } else {
+                        row_style.room
+                    };
+                    let top = field_y + hidden as f32 * lh
+                        - ascender * scale
+                        - crate::text::TEXT_PADDING
+                        - room_above;
+                    let room_below = match after.last() {
+                        Some(&(n, _, _)) if n > first_line + last => 0.0,
+                        _ => row_style.room,
+                    };
+                    let height = (segs.len().max(1) - hidden) as f32 * lh + room_above + room_below;
                     // The text in it is the palette's, so what is behind it must let
                     // that be read, whatever a stylesheet gave the list.
                     let inside =
@@ -3226,27 +3317,12 @@ fn update_view(app: &mut AppState) {
                         inside,
                     );
                 }
-                let mut last_seg_x = after_prefix_x;
-                let mut last_seg_w = 0.0;
-                let mut last_seg_y = item_y;
                 for (n, &(byte_start, byte_end, _)) in segs.iter().enumerate() {
-                    let seg_text = seg_text(byte_start, byte_end);
-                    let seg_x = seg_x(n);
-                    let seg_y = item_y + n as f32 * lh;
-                    let seg_w = fr.measure_text_width(seg_text, scale);
-                    fr.prepare_text_for_rendering(seg_text, seg_x, seg_y, scale, p.text);
-                    last_seg_x = seg_x;
-                    last_seg_w = seg_w;
-                    last_seg_y = seg_y;
-                }
-                if !insert_suffix.is_empty() {
-                    fr.prepare_text_for_rendering(
-                        &insert_suffix,
-                        last_seg_x + last_seg_w,
-                        last_seg_y,
-                        scale,
-                        p.text,
-                    );
+                    let seg_y = field_y + n as f32 * lh;
+                    if n >= hidden && seg_y - ascender * scale < win_h {
+                        let text = seg_text(byte_start, byte_end);
+                        fr.prepare_text_for_rendering(text, seg_x(n), seg_y, scale, p.text);
+                    }
                 }
             } else if is_flat_list {
                 // Command/Meta: no prefix split — render the full label.
@@ -3600,7 +3676,7 @@ fn update_view(app: &mut AppState) {
         }
         // The field being edited: where a click puts the caret, line by line.
         if in_insert_mode
-            && captured_elem_y > 0.0
+            && field_drawn
             && let Some(fr) = app.font_renderer.as_ref()
         {
             let buf = insert_buf.as_str();
@@ -3616,6 +3692,7 @@ fn update_view(app: &mut AppState) {
             let pfx_w = captured_elem_x - captured_elem_base_x;
             let segs = insert_buf_segments(fr, buf, scale, pfx_w, item_max_w);
             let first_top = captured_elem_y - ascender * scale - crate::text::TEXT_PADDING;
+            app.renderer.hit_map.field_top = first_top + field_hidden as f32 * lh;
             app.renderer.hit_map.field = segs
                 .iter()
                 .enumerate()
@@ -3687,8 +3764,10 @@ fn update_view(app: &mut AppState) {
                     other_color: p.ext_search,
                 },
             );
+            // Not on the lines scrolled up behind the header.
+            let first_y = captured_elem_y - ascender * scale + (field_hidden as f32 - 0.5) * lh;
             if let Some(rr) = app.rect_renderer.as_mut() {
-                for (x, y, w, h, color) in rects {
+                for (x, y, w, h, color) in rects.into_iter().filter(|r| r.1 > first_y) {
                     rr.prepare_rectangle(x, y, w, h, color, 3.0);
                 }
             }
@@ -3739,6 +3818,9 @@ fn update_view(app: &mut AppState) {
             for (line, clamp_start, clamp_end) in
                 sicompass_sdk::input::selection_spans(&sel_lines, sel_start, sel_end)
             {
+                if in_insert_mode && line < field_hidden {
+                    continue;
+                }
                 let line_start_off = sel_lines[line].start;
                 let line_x = if in_insert_mode && line > 0 {
                     captured_elem_base_x
@@ -3798,7 +3880,9 @@ fn update_view(app: &mut AppState) {
             };
             // Shift from baseline to cell top + padding so the caret sits inside the row
             let caret_y = captured_elem_y - ascender * scale + cursor_line as f32 * lh;
-            if let Some(rr) = app.rect_renderer.as_mut() {
+            if cursor_line >= field_hidden
+                && let Some(rr) = app.rect_renderer.as_mut()
+            {
                 rr.prepare_rectangle(caret_x, caret_y, 2.0, caret_h, p.text, 0.0);
             }
         } else if matches!(
@@ -5833,6 +5917,121 @@ pub(crate) fn insert_buf_segments(
     fr.line_segments(buf, scale, Some(((wrap_w - pfx_w).max(1.0), wrap_w)))
 }
 
+/// The field being edited with the text before and after it, in a column `wrap_w` wide.
+///
+/// The label wraps like any text, and the field goes on after its last line. Where the
+/// field's first word does not fit there it starts on the next line, which is where the
+/// row outside insert mode has it too, so the text stays put when an edit begins. The text
+/// after the field follows its last line the same way.
+pub(crate) struct FieldFlow {
+    /// The label's lines, from the row's first. Empty without a label.
+    pub(crate) label: Vec<String>,
+    /// The line of the row the field starts on.
+    pub(crate) first_line: usize,
+    /// How far in the field's first line starts. Its other lines start at the margin.
+    pub(crate) first_x: f32,
+    /// The field's own lines: see [`insert_buf_segments`].
+    pub(crate) segs: Vec<(usize, usize, u32)>,
+    /// The lines of the text after the field: the line of the row, how far in, the text.
+    pub(crate) after: Vec<(usize, f32, String)>,
+}
+
+impl FieldFlow {
+    pub(crate) fn total_lines(&self) -> usize {
+        let field_end = self.first_line + self.segs.len().max(1);
+        self.after
+            .last()
+            .map_or(field_end, |&(n, _, _)| field_end.max(n + 1))
+    }
+
+    /// The lines of the row to have on screen for byte `at` of the field, where `fit`
+    /// lines are. The field's first line brings the label back with it, and its last one
+    /// the text after the field, as far as there is room for them.
+    pub(crate) fn lines_to_show(&self, at: usize, fit: usize) -> std::ops::RangeInclusive<usize> {
+        let seg = self.segs.iter().rposition(|s| s.0 <= at).unwrap_or(0);
+        let line = self.first_line + seg;
+        let (mut from, mut to) = (line, line);
+        if seg == 0 && line < fit {
+            from = 0;
+        }
+        let end = self.total_lines() - 1;
+        if seg + 1 >= self.segs.len() && end - from < fit {
+            to = end;
+        }
+        from..=to
+    }
+}
+
+pub(crate) fn field_flow(
+    fr: &crate::text::FontRenderer,
+    label: &str,
+    buf: &str,
+    after: &str,
+    scale: f32,
+    wrap_w: f32,
+) -> FieldFlow {
+    let (label, first_line, first_x) = if label.is_empty() {
+        (Vec::new(), 0, 0.0)
+    } else {
+        // Wrapped with the field's first word, and the blank after it, so that the lines
+        // break where they do in the row outside insert mode. An empty field keeps the
+        // room of one blank, which no line may break at here.
+        let word = match buf.split_inclusive([' ', '\n']).next() {
+            None | Some(" " | "\n") => "\u{a0}",
+            Some(word) => word.trim_end_matches('\n'),
+        };
+        let lines = fr.wrap_lines_with_offsets(&format!("{label}{word}"), scale, wrap_w);
+        let at = lines
+            .iter()
+            .rposition(|&(_, start)| start <= label.len())
+            .unwrap_or(0);
+        let before = &label[lines[at].1..];
+        let mut shown: Vec<String> = lines[..at].iter().map(|(line, _)| line.clone()).collect();
+        if !before.is_empty() {
+            shown.push(before.to_owned());
+        }
+        (shown, at, fr.measure_text_width(before, scale))
+    };
+    let segs = insert_buf_segments(fr, buf, scale, first_x, wrap_w);
+    let last = segs.len().saturating_sub(1);
+    let last_line = first_line + last;
+    let last_w = match segs.last().map_or("", |&(s, e, _)| &buf[s..e]) {
+        // An empty line is one space wide.
+        "" => fr.measure_text_width(" ", scale),
+        text => fr.measure_text_width(text, scale),
+    };
+    let end_x = if last == 0 { first_x } else { 0.0 } + last_w;
+    // Its first word, with the blanks round it, stays beside the field or goes below it.
+    let word = after
+        .trim_start_matches(' ')
+        .split_inclusive([' ', '\n'])
+        .next();
+    let blanks = after.len() - after.trim_start_matches(' ').len();
+    let beside = &after[..blanks + word.map_or(0, |w| w.trim_end_matches('\n').len())];
+    let after = if after.is_empty() {
+        Vec::new()
+    } else if end_x + fr.measure_text_width(beside, scale) <= wrap_w {
+        fr.wrap_lines_with_offsets_hanging(after, scale, wrap_w - end_x, wrap_w)
+            .into_iter()
+            .enumerate()
+            .map(|(n, (text, _))| (last_line + n, if n == 0 { end_x } else { 0.0 }, text))
+            .collect()
+    } else {
+        fr.wrap_lines_with_offsets(after.trim_start_matches(' '), scale, wrap_w)
+            .into_iter()
+            .enumerate()
+            .map(|(n, (text, _))| (last_line + 1 + n, 0.0, text))
+            .collect()
+    };
+    FieldFlow {
+        label,
+        first_line,
+        first_x,
+        segs,
+        after,
+    }
+}
+
 /// The shared text-field model's view of [`insert_buf_segments`]: the same byte
 /// ranges, with the first line pushed right by the prefix drawn before it.
 fn insert_lines_from_segments(
@@ -7216,6 +7415,145 @@ mod tests {
                 "cursor {pos} fell outside segment {n} ({start}..{end})",
             );
         }
+    }
+
+    // ---- the label before the field being edited ---
+
+    /// What is drawn, line by line, with the field in brackets.
+    fn drawn(label: &str, buf: &str, wrap_w: f32) -> Vec<String> {
+        let fr = make_fr_uniform(10.0);
+        let flow = field_flow(&fr, label, buf, "", 1.0, wrap_w);
+        let mut lines = flow.label.clone();
+        lines.resize(flow.total_lines(), String::new());
+        for (n, &(start, end, _)) in flow.segs.iter().enumerate() {
+            let x = if n == 0 { flow.first_x } else { 0.0 };
+            let line = &mut lines[flow.first_line + n];
+            assert!(x >= fr.measure_text_width(line, 1.0), "over the label");
+            assert!(
+                x + fr.measure_text_width(&buf[start..end], 1.0) <= wrap_w,
+                "off the right side"
+            );
+            *line = format!("{line}[{}]", &buf[start..end]);
+        }
+        lines
+    }
+
+    #[test]
+    fn a_short_label_has_its_field_on_the_same_line() {
+        assert_eq!(drawn("name: ", "ann", 200.0), ["name: [ann]"]);
+        assert_eq!(drawn("name: ", "", 200.0), ["name: []"]);
+        assert_eq!(drawn("", "ann", 200.0), ["[ann]"]);
+    }
+
+    #[test]
+    fn a_long_label_wraps_and_its_field_follows_it() {
+        assert_eq!(
+            drawn("what is your name: ", "ann lee", 130.0),
+            ["what is your", "name: [ann lee]"]
+        );
+    }
+
+    #[test]
+    fn a_field_whose_first_word_does_not_fit_starts_below_its_label() {
+        assert_eq!(
+            drawn("the label: ", "lorem ipsum dolor", 130.0),
+            ["the label:", "[lorem ipsum]", "[dolor]"]
+        );
+        // Not even the caret fits after this one.
+        assert_eq!(drawn("the label: ", "", 110.0), ["the label:", "[]"]);
+        // Without a blank between them the label's last word goes along.
+        assert_eq!(drawn("the label:", "", 100.0), ["the", "label:[]"]);
+    }
+
+    #[test]
+    fn a_word_longer_than_the_window_starts_below_its_label() {
+        assert_eq!(
+            drawn("url: ", "abcdefghijklmno", 100.0),
+            ["url:", "[abcdefghij]", "[klmno]"]
+        );
+    }
+
+    /// Going into insert mode does not move the text: the row reserves as many lines as
+    /// it had.
+    #[test]
+    fn a_labelled_field_wraps_the_way_its_row_does_outside_insert_mode() {
+        let fr = make_fr_uniform(10.0);
+        let (label, buf) = ("the label of it: ", "lorem ipsum dolor sit amet");
+        for w in (60..500).step_by(10) {
+            let w = w as f32;
+            let row = format!("{label}{buf}");
+            assert_eq!(
+                field_flow(&fr, label, buf, "", 1.0, w).total_lines(),
+                fr.wrap_lines_with_offsets(&row, 1.0, w).len(),
+                "{w} wide"
+            );
+        }
+    }
+
+    #[test]
+    fn the_label_comes_back_with_the_first_line_of_a_tall_field() {
+        let fr = make_fr_uniform(10.0);
+        let flow = field_flow(&fr, "the label: ", "lorem ipsum dolor sit", "", 1.0, 60.0);
+        assert_eq!(flow.first_line, 2);
+        assert_eq!(flow.lines_to_show(0, 3), 0..=2);
+        assert_eq!(
+            flow.lines_to_show(0, 2),
+            2..=2,
+            "the caret goes before the label"
+        );
+        assert_eq!(flow.lines_to_show(7, 3), 3..=3);
+    }
+
+    // ---- the text after the field being edited ---
+
+    fn after(buf: &str, after: &str, wrap_w: f32) -> Vec<(usize, f32, String)> {
+        let fr = make_fr_uniform(10.0);
+        let flow = field_flow(&fr, "", buf, after, 1.0, wrap_w);
+        for (_, x, text) in &flow.after {
+            assert!(
+                x + fr.measure_text_width(text, 1.0) <= wrap_w,
+                "{text:?} runs off the right side"
+            );
+        }
+        flow.after
+    }
+
+    #[test]
+    fn the_text_after_a_field_follows_it_and_wraps() {
+        assert_eq!(after("ann", "", 100.0), []);
+        assert_eq!(after("ann", ", hi", 100.0), [(0, 30.0, ", hi".into())]);
+        assert_eq!(
+            after("ann", " is the name", 110.0),
+            [(0, 30.0, " is the".into()), (1, 0.0, "name".into())]
+        );
+        // After the field's last line, and below it when no word fits there.
+        assert_eq!(after("ann lee", " x", 50.0), [(1, 30.0, " x".into())]);
+        assert_eq!(after("ann lee", " below", 80.0), [(1, 0.0, "below".into())]);
+    }
+
+    #[test]
+    fn a_field_with_text_round_it_wraps_the_way_its_row_does_outside_insert_mode() {
+        let fr = make_fr_uniform(10.0);
+        let (label, buf, after) = ("the label: ", "lorem ipsum", " and then some more text");
+        for w in (60..500).step_by(10) {
+            let w = w as f32;
+            let row = format!("{label}{buf}{after}");
+            assert_eq!(
+                field_flow(&fr, label, buf, after, 1.0, w).total_lines(),
+                fr.wrap_lines_with_offsets(&row, 1.0, w).len(),
+                "{w} wide"
+            );
+        }
+    }
+
+    #[test]
+    fn the_text_after_a_tall_field_comes_with_its_last_line() {
+        let fr = make_fr_uniform(10.0);
+        let flow = field_flow(&fr, "", "aa\nbb\ncc", " dddd eeee", 1.0, 50.0);
+        assert_eq!(flow.total_lines(), 5);
+        assert_eq!(flow.lines_to_show(7, 3), 2..=4);
+        assert_eq!(flow.lines_to_show(7, 2), 2..=2, "the caret goes before it");
+        assert_eq!(flow.lines_to_show(4, 3), 1..=1);
     }
 
     // ---- the border round the field being edited ---

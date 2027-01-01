@@ -1697,6 +1697,7 @@ pub fn handle_manual(r: &mut AppRenderer) {
 /// keeps it, and refused in a password field like there.
 pub fn handle_modes_manual(r: &mut AppRenderer) {
     let from = r.coordinate;
+    let from_id = r.mode_id();
     let row = r.list_index;
     match from.base() {
         _ if from == Coordinate::ModesManual => return,
@@ -1712,8 +1713,11 @@ pub fn handle_modes_manual(r: &mut AppRenderer) {
     r.manual_open = Coordinate::ModesManual;
     r.scroll_offset = 0;
     list::create_list_current_layer(r);
-    let line = |mode: Coordinate| r.modes_manual.iter().position(|&id| id == mode.id());
-    r.list_index = line(from).or_else(|| line(from.base())).unwrap_or(0);
+    let line = |mode: &str| r.modes_manual.iter().position(|&id| id == mode);
+    r.list_index = line(from_id)
+        .or_else(|| line(from.id()))
+        .or_else(|| line(from.base().id()))
+        .unwrap_or(0);
     let ctx = r
         .current_list_item()
         .map(|it| crate::accesskit_sdl::label_to_speech(&it.label));
@@ -6266,6 +6270,8 @@ pub(crate) fn populate_input_buffer(r: &mut AppRenderer) {
     r.input_prefix.clear();
     r.input_suffix.clear();
     r.input_is_password = false;
+    r.field_view = crate::layout::FieldView::default();
+    r.field_is_tall = r.cursor_row_is_tall();
 
     let arr = match get_ffon_at_id(&r.ffon, &r.current_id) {
         Some(a) => a,
@@ -6785,6 +6791,53 @@ pub fn handle_shift_right(r: &mut AppRenderer) {
     r.needs_redraw = true;
 }
 
+/// The start or the end of the line the caret is on. In a field being edited that is the
+/// line on screen, wrapped or not. A query is one line.
+fn line_side(r: &AppRenderer, end: bool) -> usize {
+    use sicompass_sdk::input;
+    let buf = active_text_buf(r);
+    let pos = r.cursor_position.min(buf.len());
+    let lines = match r.coordinate.base() {
+        Coordinate::Insert | Coordinate::Normal | Coordinate::Visual => insert_visual_lines(r),
+        _ => input::hard_lines(buf),
+    };
+    if !end {
+        return input::line_home(&lines, pos);
+    }
+    let to = input::line_end(&lines, pos).min(buf.len());
+    // A word longer than the line goes on right where the line stops, and a caret there
+    // is on the next line. The place before the last letter is the last on this one.
+    let goes_on = lines.iter().any(|l| l.start == to && l.start > pos);
+    match buf[..to].char_indices().next_back() {
+        Some((before, _)) if goes_on => before.max(pos),
+        _ => to,
+    }
+}
+
+/// Home and End in text: the caret goes to a side of its line, and says the line.
+fn go_to_line_side(r: &mut AppRenderer, end: bool) {
+    clear_selection(r);
+    let to = line_side(r, end);
+    r.cursor_position = to;
+    // Editing several rows at once, the others wrap elsewhere: only a side of a typed
+    // line is a side of theirs.
+    let buf = active_text_buf(r);
+    let typed_side = if end {
+        find_line_end(buf, to) == to
+    } else {
+        find_line_start(buf, to) == to
+    };
+    if typed_side {
+        crate::visual::count_from(r, end);
+    }
+    r.caret.reset(sdl_ticks());
+    // Scroll search is read with the eyes, like scroll mode.
+    if r.coordinate.base() != Coordinate::ScrollSearch {
+        announce_caret_line(r);
+    }
+    r.needs_redraw = true;
+}
+
 /// Home: the start of the current line. The first row of a list (every row is
 /// its own line), the first target on a grid's row, a text field's line start.
 pub fn handle_home(r: &mut AppRenderer) {
@@ -6844,17 +6897,7 @@ pub fn handle_home(r: &mut AppRenderer) {
         _ => {
             // Text cursor: start of current line, in whichever buffer this mode
             // edits (the query in SimpleSearch/InputSearch, else the element).
-            let pos = r.cursor_position.min(active_text_buf(r).len());
-            clear_selection(r);
-            let buf = active_text_buf(r);
-            r.cursor_position = find_line_start(buf, pos);
-            crate::visual::count_from(r, false);
-            r.caret.reset(sdl_ticks());
-            // Scroll search is read with the eyes, like scroll mode.
-            if r.coordinate.base() != Coordinate::ScrollSearch {
-                announce_caret_line(r);
-            }
-            r.needs_redraw = true;
+            go_to_line_side(r, false);
         }
     }
 }
@@ -6889,18 +6932,7 @@ pub fn handle_end(r: &mut AppRenderer) {
             r.needs_redraw = true;
         }
         _ => {
-            let buf_len = active_text_buf(r).len();
-            let pos = r.cursor_position.min(buf_len);
-            clear_selection(r);
-            let buf = active_text_buf(r);
-            r.cursor_position = find_line_end(buf, pos).min(buf_len);
-            crate::visual::count_from(r, true);
-            r.caret.reset(sdl_ticks());
-            // Scroll search is read with the eyes, like scroll mode.
-            if r.coordinate.base() != Coordinate::ScrollSearch {
-                announce_caret_line(r);
-            }
-            r.needs_redraw = true;
+            go_to_line_side(r, true);
         }
     }
 }
@@ -6911,7 +6943,7 @@ pub fn handle_shift_home(r: &mut AppRenderer) {
         r.selection_anchor = Some(r.cursor_position);
     }
     let pos = r.cursor_position.min(active_text_buf(r).len());
-    let to = find_line_start(active_text_buf(r), pos);
+    let to = line_side(r, false);
     r.cursor_position = to;
     crate::visual::selected_to_a_side(r);
     announce_passed(r, pos, to);
@@ -6924,9 +6956,8 @@ pub fn handle_shift_end(r: &mut AppRenderer) {
     if r.selection_anchor.is_none() {
         r.selection_anchor = Some(r.cursor_position);
     }
-    let buf = active_text_buf(r);
-    let pos = r.cursor_position.min(buf.len());
-    let to = find_line_end(buf, pos).min(buf.len());
+    let pos = r.cursor_position.min(active_text_buf(r).len());
+    let to = line_side(r, true);
     r.cursor_position = to;
     crate::visual::selected_to_a_side(r);
     announce_passed(r, pos, to);
@@ -10835,6 +10866,75 @@ mod tests {
         r.cursor_position = 0; // column 4 lands at "thre|e"
         handle_down_insert(&mut r);
         assert_eq!(r.cursor_position, 12);
+    }
+
+    #[test]
+    fn home_and_end_go_to_the_sides_of_the_wrapped_line() {
+        let mut r = make_wrapped_renderer(); // "one two" / "three"
+        r.cursor_position = 10;
+        handle_home(&mut r);
+        assert_eq!(r.cursor_position, 8);
+        handle_home(&mut r);
+        assert_eq!(r.cursor_position, 8, "and stay there");
+        handle_end(&mut r);
+        assert_eq!(r.cursor_position, 13);
+        r.cursor_position = 3;
+        handle_end(&mut r);
+        assert_eq!(r.cursor_position, 7);
+        handle_end(&mut r);
+        assert_eq!(r.cursor_position, 7);
+        handle_home(&mut r);
+        assert_eq!(r.cursor_position, 0);
+        handle_ctrl_end(&mut r);
+        assert_eq!(r.cursor_position, 13, "Ctrl+End is the whole text");
+    }
+
+    #[test]
+    fn shift_home_and_end_select_to_the_sides_of_the_wrapped_line() {
+        let mut r = make_wrapped_renderer();
+        r.cursor_position = 10;
+        handle_shift_home(&mut r);
+        assert_eq!(selection_range(&r), Some((8, 10)));
+        clear_selection(&mut r);
+        r.cursor_position = 3;
+        handle_shift_end(&mut r);
+        assert_eq!(selection_range(&r), Some((3, 7)));
+    }
+
+    /// A word longer than the line goes on right where the line stops: the place after
+    /// its last letter there is on the next line, so End stops before it.
+    #[test]
+    fn end_stays_on_the_line_of_a_word_that_is_broken_over_two() {
+        use sicompass_sdk::input::InputLine;
+        let mut r = make_input_renderer("abécdefg");
+        let line = |start, end| InputLine {
+            start,
+            end,
+            indent_cols: 0,
+        };
+        r.insert_lines = vec![line(0, 4), line(4, 9)]; // "abé" / "cdefg"
+        r.insert_lines_text = r.input_buffer.clone();
+        r.cursor_position = 1;
+        handle_end(&mut r);
+        assert_eq!(r.cursor_position, 2);
+        handle_end(&mut r);
+        assert_eq!(r.cursor_position, 2, "and does not walk down");
+        r.cursor_position = 6;
+        handle_home(&mut r);
+        assert_eq!(r.cursor_position, 4);
+        handle_end(&mut r);
+        assert_eq!(r.cursor_position, 9);
+    }
+
+    #[test]
+    fn home_and_end_fall_back_to_newlines_on_a_stale_layout() {
+        let mut r = make_wrapped_renderer();
+        r.input_buffer.push_str("\nfour");
+        r.cursor_position = 10;
+        handle_home(&mut r);
+        assert_eq!(r.cursor_position, 0);
+        handle_end(&mut r);
+        assert_eq!(r.cursor_position, 13);
     }
 
     #[test]

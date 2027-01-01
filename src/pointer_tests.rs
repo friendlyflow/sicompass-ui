@@ -710,3 +710,68 @@ fn the_focus_rect_is_the_target_in_element_mode() {
     let rect = pointer::focus_rect(&r).expect("the target is drawn");
     assert_eq!(rect.x, 200.0, "the second button's rect");
 }
+
+// ---- A field taller than the list's area (insert scroll mode) -----------------
+
+/// Editing, the field twenty lines long with five on screen.
+fn tall_field() -> AppRenderer {
+    let (mut r, _) = renderer_at(0);
+    r.coordinate = Coordinate::Insert;
+    r.input_buffer = "x".repeat(200);
+    r.cursor_position = 3;
+    r.field_is_tall = true;
+    r.field_view.follow(
+        0..=0,
+        crate::layout::FieldSeen {
+            at: 3,
+            text_len: 200,
+            lines: 20,
+            fit: 5,
+        },
+    );
+    r
+}
+
+#[test]
+fn the_wheel_scrolls_a_tall_field_and_leaves_the_caret() {
+    let mut r = tall_field();
+    pointer::wheel(&mut r, 0.0, -1.0, 1000);
+    assert_eq!(r.field_view.first, 3, "three lines a notch");
+    // A touchpad's small steps add up.
+    for _ in 0..4 {
+        pointer::wheel(&mut r, 0.0, -0.25, 1000);
+    }
+    assert_eq!(r.field_view.first, 6);
+    pointer::wheel(&mut r, 0.0, 9.0, 1000);
+    assert_eq!(r.field_view.first, 0);
+    assert_eq!((r.coordinate, r.cursor_position), (Coordinate::Insert, 3));
+}
+
+#[test]
+fn the_wheel_does_nothing_in_a_field_that_fits() {
+    let mut r = tall_field();
+    r.field_is_tall = false;
+    pointer::wheel(&mut r, 0.0, -1.0, 1000);
+    assert_eq!((r.field_view.first, r.cursor_position), (0, 3));
+}
+
+/// The lines scrolled off the top lie behind the header and the parent line, which stay
+/// what a click there is on. A drag up there still reaches the line.
+#[test]
+fn a_line_behind_the_header_is_not_clicked() {
+    let mut map = HitMap {
+        field: (0..4)
+            .map(|n| CaretLine {
+                top: n as f32 * ROW_H,
+                bottom: (n + 1) as f32 * ROW_H,
+                stops: vec![(n * 10, 100.0)],
+            })
+            .collect(),
+        field_top: LIST_TOP,
+        ..HitMap::default()
+    };
+    map.push(Rect::new(0.0, ROW_H, 500.0, ROW_H), Hit::Parent);
+    assert_eq!(map.hit(100.0, ROW_H + 5.0), Some(Hit::Parent));
+    assert_eq!(map.hit(100.0, LIST_TOP + 5.0), Some(Hit::Field));
+    assert_eq!(map.caret_at(100.0, ROW_H + 5.0), Some(10));
+}

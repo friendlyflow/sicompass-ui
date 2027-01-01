@@ -116,6 +116,9 @@ pub struct HitMap {
     pub regions: Vec<(Rect, Hit)>,
     /// The text field's lines, empty when no field takes the caret.
     pub field: Vec<CaretLine>,
+    /// The field is only clicked below this: lines of a scrolled field lie behind what
+    /// is above the list.
+    pub field_top: f32,
     pub grid: Option<CellGrid>,
 }
 
@@ -126,6 +129,7 @@ impl Default for HitMap {
             line_height: 0.0,
             regions: Vec::new(),
             field: Vec::new(),
+            field_top: 0.0,
             grid: None,
         }
     }
@@ -136,6 +140,7 @@ impl HitMap {
     pub fn clear(&mut self) {
         self.regions.clear();
         self.field.clear();
+        self.field_top = 0.0;
         self.grid = None;
     }
 
@@ -152,7 +157,7 @@ impl HitMap {
         {
             return Some(Hit::Dashboard);
         }
-        if self.field.iter().any(|l| y >= l.top && y < l.bottom) {
+        if y >= self.field_top && self.field.iter().any(|l| y >= l.top && y < l.bottom) {
             return Some(Hit::Field);
         }
         self.regions
@@ -744,7 +749,18 @@ pub fn wheel(r: &mut AppRenderer, dx: f32, dy: f32, now_ms: u64) -> bool {
             go_forward(r, None)
         };
     }
-    if w.fired || editing(r) {
+    if w.fired {
+        return false;
+    }
+    if editing(r) {
+        // A field taller than the list's area scrolls, and the caret stays where it is.
+        if r.field_is_tall {
+            r.pointer.wheel.y += 3.0 * dy;
+            let lines = r.pointer.wheel.y.trunc();
+            r.pointer.wheel.y -= lines;
+            r.field_view.scroll(-lines as i32);
+            r.needs_redraw = true;
+        }
         return false;
     }
 

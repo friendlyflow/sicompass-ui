@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Insert scroll mode: a field taller than the window can be edited. The text scrolls along with the caret, and the wheel scrolls it without moving the caret. `i` and `a` open it by themselves on such a field, and the header, the screen reader and the modes manual name it. The caret went off the bottom of the window.
+- Ctrl+F in such a field scrolls to the match.
+- Home, End, Shift+Home and Shift+End in a field go to the start and end of the line on screen. In a text that wraps they went to the start and end of the whole paragraph. Ctrl+Home and Ctrl+End are the whole text, as before.
+- The text before and after a field wraps while you edit, and the lines break where they do outside insert mode. A label wider than the window pushed the field off the right side, and a nearly full line broke the field's first word in two.
 - The line you type on says `search:` in every search. It was `switch tab:` in the tab switcher and `ext search:` in Ctrl+F.
 - The timeline (`z`) has nothing on the line under the header. It named the parent of the list it was opened over.
 - A word that no tab has shows an empty list in the tab switcher, and Enter then only closes it. It showed every tab, and Enter opened a new one.

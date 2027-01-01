@@ -591,3 +591,66 @@ fn an_embedder_names_the_modes_it_has() {
     assert_eq!(r.total_list.len(), 2);
     assert!(r.total_list[1].label.contains(&word("modes-manual-insert")));
 }
+
+/// What a frame leaves of the list: every row one line, but the cursor's `tall` lines, in
+/// an area of five.
+fn drawn(r: &mut AppRenderer, tall: usize) {
+    r.cached_line_height = 10;
+    r.cached_list_viewport_h = 50.0;
+    r.cached_row_heights = vec![10.0; r.active_list_len()];
+    r.cached_row_heights[r.list_index] = tall as f32 * 10.0;
+}
+
+fn input_row() -> AppRenderer {
+    renderer(vec![row("plain"), row("say <input>hello</input>")])
+}
+
+/// A field taller than the window is in insert scroll mode, a name of its own with the
+/// keys of insert mode: in the header, out loud and in the modes manual.
+#[test]
+fn a_field_taller_than_the_window_is_in_insert_scroll_mode() {
+    for (lines, id) in [(5, "insert"), (6, "insert-scroll")] {
+        let name = word(&format!("mode-{id}"));
+        let mut r = input_row();
+        plain(&mut r, Keycode::Down);
+        drawn(&mut r, lines);
+        plain(&mut r, Keycode::A);
+        assert_eq!(r.coordinate, Coordinate::Insert);
+        assert!(r.header_text().starts_with(&format!("{name},")), "{id}");
+        assert!(said(&r).starts_with(&format!("{name} - ")), "{}", said(&r));
+        plain(&mut r, Keycode::Left);
+        let (caret, text) = (r.cursor_position, r.input_buffer.clone());
+        assert!(text.ends_with("hello"));
+
+        modes(&mut r);
+        assert_eq!(r.coordinate, Coordinate::ModesManual);
+        let at = r.list_index;
+        assert!(
+            r.total_list[at]
+                .label
+                .contains(&word(&format!("modes-manual-{id}")))
+        );
+        plain(&mut r, Keycode::Escape);
+        assert_eq!(
+            (r.coordinate, r.cursor_position),
+            (Coordinate::Insert, caret)
+        );
+        assert_eq!(r.input_buffer, text);
+        assert!(r.header_text().starts_with(&format!("{name},")), "{id}");
+        plain(&mut r, Keycode::Escape);
+        assert!(r.header_text().starts_with(&word("mode-general")));
+    }
+}
+
+/// An embedder whose list leaves it out opens on insert mode.
+#[test]
+fn without_a_line_for_insert_scroll_the_modes_manual_opens_on_insert() {
+    let mut r = input_row();
+    r.modes_manual = &["general", "insert"];
+    plain(&mut r, Keycode::Down);
+    drawn(&mut r, 9);
+    plain(&mut r, Keycode::I);
+    assert!(r.insert_scrolls());
+    modes(&mut r);
+    assert_eq!(r.list_index, 1);
+}

@@ -123,6 +123,11 @@ own lines through `AppRenderer::manual` (`ManualText`), as the greeter does. Fol
 the manual in the same change as any key, mode, element mark or speech it describes.
 `help_text::check_manual` holds the rules in the tests.
 
+Ctrl+Shift+M opens the modes manual, one line for each mode: `modes-manual-<mode>`, for
+the ids in `app_state::MODES_MANUAL`. Every new, renamed or changed mode has its line
+there in the same change, in all four languages, modes by name only (insert scroll mode)
+included.
+
 An embedder that shows one provider's page and nothing above it sets
 `AppRenderer::single_page`: no parent line on the page, and nothing (Left, double
 Home, a double Ctrl+F) climbs to the provider list. `AppRenderer::top_depth()` is the

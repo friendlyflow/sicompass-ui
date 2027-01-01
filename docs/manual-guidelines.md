@@ -46,6 +46,12 @@ mode, and opens on the mode the reader came from, also out of a field being type
   what to do there, and how to get out. The rules below hold for it too.
 - A new mode needs a line in the same change. `help_text::check_modes_manual` and a
   test fail on a mode without one, in any language.
+- So does a mode by name only, one with the keys of another and a name of its own:
+  `controls`, and `insert-scroll` for a field taller than the window. No `Coordinate`
+  stands for it, so no test misses it when it is forgotten. Add its id to
+  `MODES_MANUAL`, and to `AppRenderer::mode_id`, which the list opens on.
+- A mode that changes (its name, how it is entered or left, what its keys do) has its
+  line changed in the same change.
 
 ## The rules
 

@@ -139,7 +139,7 @@ impl From<ash::LoadingError> for SiError {
 
 /// Where the beginner's manual (Tab, [`Coordinate::Manual`]) takes its lines: the
 /// Fluent keys `<prefix>-01` to `<prefix>-<lines>`, read in that order. The
-/// default is the application's own manual, `manual-01` to `manual-33` in this
+/// default is the application's own manual, `manual-01` to `manual-34` in this
 /// crate's locale files. An embedder with its own manual registers its keys in
 /// every language it offers and sets [`AppRenderer::manual`]. The rules the
 /// lines are written to are in `docs/manual-guidelines.md`.
@@ -489,10 +489,12 @@ impl Coordinate {
 
 /// The application's modes manual (Ctrl+Shift+M): the id of every mode a user can be in
 /// ([`Coordinate::id`]), what one meets first before the rest. `normal` is not in it, because
-/// nothing enters it, and `controls` is a mode by name only (`CommandPhase::Controls`).
+/// nothing enters it. `controls` and `insert-scroll` are modes by name only
+/// ([`AppRenderer::mode_id`]).
 pub const MODES_MANUAL: &[&str] = &[
     "general",
     "insert",
+    "insert-scroll",
     "search",
     "extended-search",
     "input-search",
@@ -1007,6 +1009,11 @@ pub struct AppRenderer {
     /// Up/Down so they follow the wrapping on screen.
     pub insert_lines: Vec<sicompass_sdk::input::InputLine>,
     pub insert_lines_text: String,
+    /// How far the field being edited is scrolled inside its row (insert scroll mode).
+    pub field_view: crate::layout::FieldView,
+    /// The field being edited is taller than the list's area. Guessed from the row when
+    /// editing starts, then kept true by the view. See [`Self::insert_scrolls`].
+    pub field_is_tall: bool,
     /// `(caret, column)` left by the last Up/Down, so a run of them keeps its
     /// column across short lines. Stale as soon as the caret moves elsewhere.
     pub insert_goal: Option<(usize, usize)>,
@@ -1555,6 +1562,8 @@ impl AppRenderer {
             password_revealed: false,
             insert_lines: Vec::new(),
             insert_lines_text: String::new(),
+            field_view: crate::layout::FieldView::default(),
+            field_is_tall: false,
             insert_goal: None,
             insert_session: None,
             compose: sicompass_sdk::provider::Completions::default(),
@@ -2513,7 +2522,44 @@ impl AppRenderer {
                 resolved
             };
         }
+        if self.insert_scrolls() {
+            crate::shortcuts::register_translations();
+            let resolved = sicompass_sdk::localize::t("mode-insert-scroll");
+            return if resolved == "mode-insert-scroll" {
+                "insert scroll mode".to_owned()
+            } else {
+                resolved
+            };
+        }
         self.coordinate.display_label()
+    }
+
+    /// Insert scroll mode: a field taller than the list's area is being edited, so its
+    /// text scrolls inside its row. A mode by name only: the keys are insert mode's.
+    pub fn insert_scrolls(&self) -> bool {
+        self.coordinate == Coordinate::Insert && self.field_is_tall
+    }
+
+    /// The id of the mode in the locale files ([`Coordinate::id`]), the modes by name only
+    /// included. What the modes manual opens on.
+    pub fn mode_id(&self) -> &'static str {
+        if self.insert_scrolls() {
+            "insert-scroll"
+        } else {
+            self.coordinate.id()
+        }
+    }
+
+    /// Whether the cursor's row was taller than the list's area on the last frame, in
+    /// whole lines. False when that frame drew another list.
+    pub(crate) fn cursor_row_is_tall(&self) -> bool {
+        let lh = self.cached_line_height.max(1) as f32;
+        self.cached_row_heights.len() == self.active_list_len()
+            && self.cached_list_viewport_h > 0.0
+            && self
+                .cached_row_heights
+                .get(self.list_index)
+                .is_some_and(|h| (h / lh).floor() > (self.cached_list_viewport_h / lh).round())
     }
 
     /// The header status line: spoken mode name, layer depth, and 1-based

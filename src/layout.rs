@@ -13,7 +13,7 @@
 
 use crate::text::FontRenderer;
 use crate::view::{
-    ext_flow, indicator_width, insert_buf_segments, label_for_display, prefix_for_display,
+    ext_flow, field_flow, indicator_width, label_for_display, prefix_for_display,
     split_image_label, split_label,
 };
 
@@ -223,6 +223,7 @@ pub(crate) struct EditedRow<'a> {
     pub index: usize,
     pub prefix: &'a str,
     pub buffer: &'a str,
+    pub suffix: &'a str,
 }
 
 /// What every row of one list is measured against.
@@ -364,9 +365,15 @@ fn measure_lines(
     let item_max_w = (m.max_content_w - style.extra_width()).max(1.0);
     let label = item.label.as_str();
     if let Some(edited) = m.edited_row.as_ref().filter(|e| e.index == index) {
-        let pfx_w = fr.measure_text_width(edited.prefix, scale);
-        let segments = insert_buf_segments(fr, edited.buffer, scale, pfx_w, item_max_w);
-        return (segments.len().max(1), None);
+        let flow = field_flow(
+            fr,
+            edited.prefix,
+            edited.buffer,
+            edited.suffix,
+            scale,
+            item_max_w,
+        );
+        return (flow.total_lines(), None);
     }
     if m.is_extended_search {
         return measure_search_result(fr, m, item, image_size);
@@ -470,6 +477,52 @@ fn measure_search_result(
         m.em_width,
     );
     (lines.total_lines, None)
+}
+
+/// How far the text field being edited is scrolled inside its row, in whole lines, so
+/// that a field taller than the list's area can be edited (insert scroll mode).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FieldView {
+    /// The first of its lines on screen.
+    pub first: usize,
+    /// What the last frame was asked to show. The view only follows when this changes,
+    /// so the wheel can scroll the caret off the screen.
+    seen: Option<FieldSeen>,
+}
+
+/// What a frame draws of a text field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FieldSeen {
+    /// The byte to keep on screen: the caret, or the current match of a search in the
+    /// field.
+    pub at: usize,
+    pub text_len: usize,
+    pub lines: usize,
+    /// How many lines the list's area holds.
+    pub fit: usize,
+}
+
+impl FieldView {
+    /// Before drawing: scroll no further than it takes to have `lines` on screen, which
+    /// are never more than fit.
+    pub(crate) fn follow(&mut self, lines: std::ops::RangeInclusive<usize>, now: FieldSeen) {
+        let fit = now.fit.max(1);
+        if self.seen != Some(now) {
+            self.first = self
+                .first
+                .max((lines.end() + 1).saturating_sub(fit))
+                .min(*lines.start());
+            self.seen = Some(now);
+        }
+        self.first = self.first.min(now.lines.saturating_sub(fit));
+    }
+
+    /// The wheel: `lines` down (up when negative), as far as the text goes.
+    pub(crate) fn scroll(&mut self, lines: i32) {
+        let Some(seen) = self.seen else { return };
+        let last = seen.lines.saturating_sub(seen.fit.max(1));
+        self.first = self.first.saturating_add_signed(lines as isize).min(last);
+    }
 }
 
 /// The first row to draw, so that the selected row is on screen.
@@ -1190,6 +1243,74 @@ mod tests {
         assert_eq!(measure(&m, &row(label), None).lines, 2);
     }
 
+    /// A field of `lines` lines in an area of five, asked to show `line`.
+    fn show(view: &mut FieldView, line: usize, lines: usize) -> usize {
+        view.follow(
+            line..=line,
+            FieldSeen {
+                at: line * 10,
+                text_len: lines * 10,
+                lines,
+                fit: 5,
+            },
+        );
+        view.first
+    }
+
+    #[test]
+    fn a_tall_field_scrolls_just_far_enough_to_show_the_caret() {
+        let mut v = FieldView::default();
+        assert_eq!(show(&mut v, 4, 20), 0, "the last line that fits");
+        assert_eq!(show(&mut v, 5, 20), 1);
+        assert_eq!(show(&mut v, 19, 20), 15, "the end");
+        assert_eq!(show(&mut v, 16, 20), 15, "up inside the view moves nothing");
+        assert_eq!(show(&mut v, 14, 20), 14);
+        assert_eq!(show(&mut v, 0, 20), 0, "the start");
+    }
+
+    #[test]
+    fn a_field_that_fits_never_scrolls() {
+        let mut v = FieldView::default();
+        for line in 0..5 {
+            assert_eq!(show(&mut v, line, 5), 0);
+        }
+        // One that was scrolled and lost lines comes back.
+        show(&mut v, 19, 20);
+        assert_eq!(show(&mut v, 2, 3), 0);
+    }
+
+    #[test]
+    fn a_resize_keeps_the_caret_in_a_tall_field_on_screen() {
+        let mut v = FieldView::default();
+        show(&mut v, 4, 20);
+        let mut now = FieldSeen {
+            at: 40,
+            text_len: 200,
+            lines: 20,
+            fit: 3,
+        };
+        v.follow(4..=4, now);
+        assert_eq!(v.first, 2, "a lower window");
+        now.fit = 30;
+        v.follow(4..=4, now);
+        assert_eq!(v.first, 0, "one it fits in");
+    }
+
+    #[test]
+    fn the_wheel_scrolls_a_tall_field_until_the_caret_moves() {
+        let mut v = FieldView::default();
+        show(&mut v, 0, 20);
+        v.scroll(6);
+        assert_eq!(v.first, 6);
+        assert_eq!(show(&mut v, 0, 20), 6, "the next frame leaves it there");
+        v.scroll(100);
+        assert_eq!(v.first, 15, "no further than the last line");
+        v.scroll(-100);
+        assert_eq!(v.first, 0);
+        v.scroll(10);
+        assert_eq!(show(&mut v, 1, 20), 1, "the caret moved, so it is shown");
+    }
+
     #[test]
     fn the_edited_row_measures_its_buffer_not_its_label() {
         let mut m = metrics();
@@ -1197,6 +1318,7 @@ mod tests {
             index: 0,
             prefix: "",
             buffer: "one\ntwo\nthree",
+            suffix: "",
         });
         assert_eq!(measure(&m, &row("- label"), None).lines, 3);
     }
@@ -1208,6 +1330,7 @@ mod tests {
             index: 5,
             prefix: "",
             buffer: "one\ntwo\nthree",
+            suffix: "",
         });
         assert_eq!(measure(&m, &row("- label"), None).lines, 1);
     }
