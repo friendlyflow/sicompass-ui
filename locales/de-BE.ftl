@@ -160,6 +160,7 @@ confirm-close-tab-close = Reiter schließen
 confirm-close-tab-kill = Reiter schließen und Prozess beenden
 confirm-close-tab-cancel = Abbrechen
 tab-switcher-new-tab = neuer Reiter
+tabs-oldest-closed = Es kann { $count } Reiter geben, deshalb wurde der älteste geschlossen: { $name }
 # The cut and copy buffers (Ctrl+Shift+V): the one row of an empty list, the mark after
 # something that was cut, and what is said when Ctrl+V pastes nothing in this list.
 buffers-none = (keine Puffer)
@@ -323,10 +324,10 @@ modes-manual-command = Befehlsmodus: Drücke den Doppelpunkt für das, was mit d
 modes-manual-first-command = Erster Befehlsmodus: Drücke im Terminal, in Claude oder im Git-Client einmal den Doppelpunkt. Du bist dann in einer Sitzung oder einem Repository, und nur Escape führt hinaus.
 modes-manual-second-command = Zweiter Befehlsmodus: Drücke in einer Sitzung noch einmal den Doppelpunkt, um eine Zeile für sie zu schreiben. Tab vervollständigt die Zeile und Enter setzt sie in die Eingabe. In einem Repository zeigt er die Befehle.
 modes-manual-goto = Goto-Modus: Drücke g, um in einem neuen Reiter überallhin zu gehen, ohne deinen Platz zu verlieren. Tippe zum Eingrenzen, geh mit Rechts hinein und drücke Enter dort, wo du sein willst. Escape schließt den Reiter wieder.
-modes-manual-tab-switcher = Reiterwechsel-Modus: Drücke t, um deine offenen Reiter zu sehen, den zuletzt benutzten zuerst. Tippe, um sie einzugrenzen. Enter geht zu einem Reiter, und mit Escape bleibst du, wo du warst.
+modes-manual-tab-switcher = Reiterwechsel-Modus: Drücke t, um deine offenen Reiter zu sehen, den zuletzt benutzten zuerst. Es können 128 sein, und einer mehr schließt den, den du am längsten nicht benutzt hast, oder den nächsten, wenn darin ein Programm läuft. Tippe, um sie einzugrenzen. Enter geht zu einem Reiter, und mit Escape bleibst du, wo du warst.
 modes-manual-paste = Paste-Modus: Drücke Strg+Umschalt+V für die letzten 32 Dinge, die du ausgeschnitten oder kopiert hast, auch während du tippst. Enter fügt das gewählte ein und Escape fügt nichts ein.
 modes-manual-trash = Papierkorb-Modus: Führe im Dateimanager den Doppelpunktbefehl trash mode aus, um zu sehen, was du gelöscht hast. Drücke r, um eine Datei zurückzulegen. Entf löscht sie endgültig, nach einer Frage. Escape verlässt den Modus.
-modes-manual-timeline = Verlaufsmodus: Drücke z, um der Reihe nach zu lesen, was du in diesem Reiter getan hast. Hier kannst du nichts ändern. Escape verlässt den Modus, und danach macht Strg+Z rückgängig und Strg+Umschalt+Z stellt wieder her.
+modes-manual-timeline = Verlaufsmodus: Drücke z, um der Reihe nach die letzten 128 Dinge zu lesen, die du in diesem Reiter getan hast. Hier kannst du nichts ändern. Escape verlässt den Modus, und danach macht Strg+Z rückgängig und Strg+Umschalt+Z stellt wieder her.
 modes-manual-dashboard = Dashboard-Modus: Drücke d für die große Ansicht eines Programms, das eine hat, etwa ein Bild, eine Tafel oder ein Spiel. Escape verlässt ein Bild. In den anderen geht jede Taste an das Programm, und zweimal Strg+C hintereinander verlässt es.
 modes-manual-controls = Steuerungsmodus: Drücke c, um das Fenster zu minimieren, zu maximieren oder zu schließen. Enter tut, was du wählst, und Escape bricht ab.
 modes-manual-confirm = Bestätigungsmodus: Sicompass fragt, bevor es etwas tut, das sich nicht rückgängig machen lässt. Wähle nein oder ja mit Auf und Ab und drücke Enter. Escape bedeutet nein.

@@ -784,15 +784,60 @@ pub struct Timeline {
     pub coalesce_break: bool,
     /// The files being copied and deleted for this tab, and what waits for them.
     pub jobs: crate::file_jobs::Queue,
+    /// How many entries were ever taken out in front of those that can be undone, so a
+    /// [`mark`](Self::mark) still points at the same place after that.
+    pub removed: usize,
 }
 
 impl Timeline {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// The place the next entry gets, which stays right while old ones are dropped. It
+    /// goes up with every entry recorded, which the length does not in a full timeline
+    /// or after an undo.
+    pub fn mark(&self) -> usize {
+        self.removed + self.entries.len().saturating_sub(self.position)
+    }
+
+    /// Index of the first entry recorded since `mark`, or the length when there is none.
+    pub fn since(&self, mark: usize) -> usize {
+        // Recording takes back what was undone, so while there is any nothing was recorded.
+        if self.position > 0 {
+            return self.entries.len();
+        }
+        mark.saturating_sub(self.removed).min(self.entries.len())
+    }
+
+    /// Throw away what was recorded since `mark`. The next entry merges with none before it.
+    pub fn rewind(&mut self, mark: usize) {
+        let at = self.since(mark);
+        self.entries.truncate(at);
+        self.last_text_id = None;
+        self.last_text_edit_at = None;
+        self.coalesce_break = true;
+    }
+
+    /// Drop the oldest entries until one more fits. One that a file job still works from
+    /// stays until the job is done, and what is behind it with it.
+    pub fn make_room(&mut self) {
+        let over = (self.entries.len() + 1).saturating_sub(TIMELINE_CAPACITY);
+        let drop = self
+            .entries
+            .iter()
+            .take(over)
+            .take_while(|e| !self.jobs.needs(e))
+            .count();
+        self.entries.drain(..drop);
+        self.removed += drop;
+    }
 }
 
-pub const TIMELINE_CAPACITY: usize = 1024;
+/// How many steps a tab can undo.
+pub const TIMELINE_CAPACITY: usize = 128;
+/// How many tabs there can be. One more closes the oldest (`handlers::close_oldest_tabs`).
+pub const MAX_TABS: usize = 128;
 pub const TEXT_CHUNK_IDLE_MS: u64 = 500;
 
 // ---------------------------------------------------------------------------
@@ -831,8 +876,8 @@ pub struct PlaceholderCancel {
 ///    keystrokes within 500 ms into a single entry; an idle gap > 500 ms
 ///    starts a fresh chunk so ctrl-Z reverts one typing-burst at a time.
 ///
-/// `handle_escape` restores `original_element` and truncates the timeline
-/// back to `timeline_position_at_start`, fully discarding the edit session.
+/// `handle_escape` restores `original_element` and rewinds the timeline
+/// to `timeline_mark_at_start`, fully discarding the edit session.
 #[derive(Debug, Clone)]
 pub struct InsertSession {
     /// FFON element snapshot taken at insert-mode entry, before any
@@ -840,10 +885,10 @@ pub struct InsertSession {
     pub original_element: FfonElement,
     /// FFON id of the element being edited.
     pub original_id: IdArray,
-    /// `active_timeline().entries.len()` at insert-mode entry. On Escape,
-    /// the timeline is truncated back to this length to drop per-keystroke
-    /// TextChunks recorded during the abandoned edit.
-    pub timeline_position_at_start: usize,
+    /// `active_timeline().mark()` at insert-mode entry. On Escape, the timeline
+    /// is rewound to it to drop per-keystroke TextChunks recorded during the
+    /// abandoned edit.
+    pub timeline_mark_at_start: usize,
 }
 
 /// The live `<input>` edit that the insert palette suspended when it opened.

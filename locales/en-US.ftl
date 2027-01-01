@@ -170,6 +170,8 @@ confirm-close-tab-kill = Close tab and kill process
 confirm-close-tab-cancel = Cancel
 # First row of the t tab switcher, opens a new tab.
 tab-switcher-new-tab = new tab
+# $count is the most tabs there can be, $name the breadcrumb of the closed one.
+tabs-oldest-closed = There can be { $count } tabs, so the oldest was closed: { $name }
 # The cut and copy buffers (Ctrl+Shift+V): the one row of an empty list, the mark after
 # something that was cut, and what is said when Ctrl+V pastes nothing in this list.
 buffers-none = (no buffers)
@@ -333,10 +335,10 @@ modes-manual-command = Command mode: press the colon key for what can be done wi
 modes-manual-first-command = First command mode: press the colon key once in the terminal, Claude or the Git client. You are then inside a session or a repository, and only Escape leaves it.
 modes-manual-second-command = Second command mode: press the colon key again inside a session to write a line for it. Tab completes the line and Enter puts it in the input. In a repository it lists the commands.
 modes-manual-goto = Goto mode: press g to go anywhere in a new tab, without losing your place. Type to narrow down, go in with Right, and press Enter where you want to be. Escape closes the tab again.
-modes-manual-tab-switcher = Tab switcher mode: press t to see your open tabs, the one you used last first. Type to narrow them down. Enter goes to a tab and Escape stays where you were.
+modes-manual-tab-switcher = Tab switcher mode: press t to see your open tabs, the one you used last first. There can be 128 of them, and one more closes the one you used longest ago, or the next one when a program runs in it. Type to narrow them down. Enter goes to a tab and Escape stays where you were.
 modes-manual-paste = Paste mode: press Ctrl+Shift+V for the last 32 things you cut or copied, also while you are typing. Enter pastes the one you pick and Escape pastes nothing.
 modes-manual-trash = Trash mode: run the colon command trash mode in the file browser to see what you deleted. Press r to put a file back. Delete removes it for good, after a question. Escape leaves.
-modes-manual-timeline = Timeline mode: press z to read what you did in this tab, in order. You cannot change anything here. Escape leaves, and then Ctrl+Z undoes and Ctrl+Shift+Z redoes.
+modes-manual-timeline = Timeline mode: press z to read the last 128 things you did in this tab, in order. You cannot change anything here. Escape leaves, and then Ctrl+Z undoes and Ctrl+Shift+Z redoes.
 modes-manual-dashboard = Dashboard mode: press d for the big view of a program that has one, such as a picture, a board or a game. Escape leaves a picture. In the others every key goes to the program, and Ctrl+C twice in a row leaves.
 modes-manual-controls = Controls mode: press c to minimize, maximize or close the window. Enter does what you pick and Escape cancels.
 modes-manual-confirm = Confirm mode: Sicompass asks before it does something that cannot be undone. Choose no or yes with Up and Down, and press Enter. Escape means no.

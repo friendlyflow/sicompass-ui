@@ -2,9 +2,7 @@
 //! task; `record_entry` / `walk_back` / `walk_forward` drive the per-tab
 //! `Timeline` for undo/redo.
 
-use crate::app_state::{
-    AppRenderer, Coordinate, History, TEXT_CHUNK_IDLE_MS, TIMELINE_CAPACITY, Task,
-};
+use crate::app_state::{AppRenderer, Coordinate, History, TEXT_CHUNK_IDLE_MS, Task};
 use crate::list;
 use sicompass_sdk::ffon::{FfonElement, FfonObject, IdArray, next_layer_exists};
 use sicompass_sdk::timeline::{StructuralOp, StructuralPayload, TimelineEntry};
@@ -554,10 +552,7 @@ pub fn record_entry(r: &mut AppRenderer, entry: TimelineEntry) {
         }
     }
 
-    // Cap the timeline by dropping the oldest entry.
-    if tl.entries.len() >= TIMELINE_CAPACITY {
-        tl.entries.remove(0);
-    }
+    tl.make_room();
 
     // Assign a chunk_seq for TextChunk entries.
     let entry = match entry {

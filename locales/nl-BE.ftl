@@ -160,6 +160,7 @@ confirm-close-tab-close = Sluit tabblad
 confirm-close-tab-kill = Sluit tabblad en stop proces
 confirm-close-tab-cancel = Annuleren
 tab-switcher-new-tab = nieuw tabblad
+tabs-oldest-closed = Er kunnen { $count } tabbladen zijn, dus het oudste is gesloten: { $name }
 # The cut and copy buffers (Ctrl+Shift+V): the one row of an empty list, the mark after
 # something that was cut, and what is said when Ctrl+V pastes nothing in this list.
 buffers-none = (geen buffers)
@@ -323,10 +324,10 @@ modes-manual-command = Commandomodus: druk op de dubbele punt voor wat er met de
 modes-manual-first-command = Eerste commandomodus: druk in de terminal, Claude of de Git-client een keer op de dubbele punt. Je zit dan in een sessie of een repository, en alleen Escape verlaat die.
 modes-manual-second-command = Tweede commandomodus: druk in een sessie nog eens op de dubbele punt om er een regel voor te schrijven. Tab vult de regel aan en Enter zet hem in de invoer. In een repository toont het de commando's.
 modes-manual-goto = Goto-modus: druk op g om in een nieuw tabblad overal naartoe te gaan, zonder je plaats kwijt te raken. Typ om te beperken, ga erin met Rechts, en druk op Enter waar je wilt zijn. Escape sluit het tabblad weer.
-modes-manual-tab-switcher = Tabbladwisselaarmodus: druk op t om je open tabbladen te zien, het laatst gebruikte eerst. Typ om ze te beperken. Enter gaat naar een tabblad en met Escape blijf je waar je was.
+modes-manual-tab-switcher = Tabbladwisselaarmodus: druk op t om je open tabbladen te zien, het laatst gebruikte eerst. Er kunnen er 128 zijn, en nog een erbij sluit het tabblad dat je het langst niet gebruikte, of het volgende als er een programma in loopt. Typ om ze te beperken. Enter gaat naar een tabblad en met Escape blijf je waar je was.
 modes-manual-paste = Plakmodus: druk op Ctrl+Shift+V voor de laatste 32 dingen die je knipte of kopieerde, ook terwijl je typt. Enter plakt wat je kiest en Escape plakt niets.
 modes-manual-trash = Prullenbakmodus: voer in de bestandsverkenner het dubbelpuntcommando trash mode uit om te zien wat je verwijderde. Druk op r om een bestand terug te zetten. Delete verwijdert het voorgoed, na een vraag. Escape verlaat de modus.
-modes-manual-timeline = Tijdlijnmodus: druk op z om in volgorde te lezen wat je in dit tabblad deed. Je kunt hier niets wijzigen. Escape verlaat de modus, en daarna maakt Ctrl+Z ongedaan en herhaalt Ctrl+Shift+Z.
+modes-manual-timeline = Tijdlijnmodus: druk op z om in volgorde de laatste 128 dingen te lezen die je in dit tabblad deed. Je kunt hier niets wijzigen. Escape verlaat de modus, en daarna maakt Ctrl+Z ongedaan en herhaalt Ctrl+Shift+Z.
 modes-manual-dashboard = Dashboardmodus: druk op d voor de grote weergave van een programma dat er een heeft, zoals een afbeelding, een bord of een spel. Escape verlaat een afbeelding. In de andere gaat elke toets naar het programma, en twee keer na elkaar Ctrl+C verlaat het.
 modes-manual-controls = Bedieningsmodus: druk op c om het venster te minimaliseren, te maximaliseren of te sluiten. Enter doet wat je kiest en Escape annuleert.
 modes-manual-confirm = Bevestigingsmodus: Sicompass vraagt het voor het iets doet dat niet ongedaan kan worden gemaakt. Kies nee of ja met Omhoog en Omlaag, en druk op Enter. Escape betekent nee.

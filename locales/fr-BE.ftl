@@ -160,6 +160,7 @@ confirm-close-tab-close = Fermer l'onglet
 confirm-close-tab-kill = Fermer l'onglet et arrêter le processus
 confirm-close-tab-cancel = Annuler
 tab-switcher-new-tab = nouvel onglet
+tabs-oldest-closed = Il peut y avoir { $count } onglets, le plus ancien a donc été fermé : { $name }
 # The cut and copy buffers (Ctrl+Shift+V): the one row of an empty list, the mark after
 # something that was cut, and what is said when Ctrl+V pastes nothing in this list.
 buffers-none = (aucun tampon)
@@ -323,10 +324,10 @@ modes-manual-command = Mode commande : appuyez sur les deux-points pour ce qu'on
 modes-manual-first-command = Premier mode commande : appuyez une fois sur les deux-points dans le terminal, Claude ou le client Git. Vous êtes alors dans une session ou un dépôt, et seul Échap en sort.
 modes-manual-second-command = Second mode commande : appuyez encore sur les deux-points dans une session pour lui écrire une ligne. Tab complète la ligne et Entrée la met dans le champ. Dans un dépôt, cela montre les commandes.
 modes-manual-goto = Mode goto : appuyez sur g pour aller n'importe où dans un nouvel onglet, sans perdre votre place. Tapez pour réduire, entrez avec Droite, et appuyez sur Entrée là où vous voulez être. Échap referme l'onglet.
-modes-manual-tab-switcher = Mode sélecteur d'onglets : appuyez sur t pour voir vos onglets ouverts, le dernier utilisé en premier. Tapez pour les réduire. Entrée va à un onglet et Échap vous laisse où vous étiez.
+modes-manual-tab-switcher = Mode sélecteur d'onglets : appuyez sur t pour voir vos onglets ouverts, le dernier utilisé en premier. Il peut y en avoir 128, et un de plus ferme celui que vous n'avez pas utilisé depuis le plus longtemps, ou le suivant si un programme y tourne. Tapez pour les réduire. Entrée va à un onglet et Échap vous laisse où vous étiez.
 modes-manual-paste = Mode collage : appuyez sur Ctrl+Shift+V pour les 32 dernières choses coupées ou copiées, aussi pendant que vous tapez. Entrée colle celle que vous choisissez et Échap ne colle rien.
 modes-manual-trash = Mode corbeille : lancez la commande deux-points trash mode dans le navigateur de fichiers pour voir ce que vous avez supprimé. Appuyez sur r pour remettre un fichier à sa place. Suppr l'efface pour de bon, après une question. Échap quitte.
-modes-manual-timeline = Mode chronologie : appuyez sur z pour lire dans l'ordre ce que vous avez fait dans cet onglet. Ici, vous ne pouvez rien changer. Échap quitte, puis Ctrl+Z annule et Ctrl+Shift+Z rétablit.
+modes-manual-timeline = Mode chronologie : appuyez sur z pour lire dans l'ordre les 128 dernières choses que vous avez faites dans cet onglet. Ici, vous ne pouvez rien changer. Échap quitte, puis Ctrl+Z annule et Ctrl+Shift+Z rétablit.
 modes-manual-dashboard = Mode tableau de bord : appuyez sur d pour la grande vue d'un programme qui en a une, comme une image, un tableau ou un jeu. Échap quitte une image. Dans les autres, chaque touche va au programme, et Ctrl+C deux fois de suite quitte.
 modes-manual-controls = Mode contrôles : appuyez sur c pour réduire, agrandir ou fermer la fenêtre. Entrée fait ce que vous choisissez et Échap annule.
 modes-manual-confirm = Mode confirmation : Sicompass demande avant de faire une chose qui ne peut pas être annulée. Choisissez non ou oui avec Haut et Bas, puis appuyez sur Entrée. Échap veut dire non.

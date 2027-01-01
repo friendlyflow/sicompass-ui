@@ -4,7 +4,7 @@ use sdl3::keyboard::{Keycode, Mod};
 use sicompass_sdk::ffon::FfonElement;
 use sicompass_sdk::provider::Provider;
 
-use crate::app_state::{AppRenderer, Coordinate};
+use crate::app_state::{AppRenderer, Coordinate, MAX_TABS};
 use crate::registry::HostHooks;
 use crate::{handlers, list, shortcuts};
 
@@ -14,6 +14,7 @@ struct Prov {
     name: String,
     path: String,
     shell: bool,
+    busy: bool,
 }
 
 impl Prov {
@@ -22,6 +23,7 @@ impl Prov {
             name: name.to_owned(),
             path: "/".to_owned(),
             shell: false,
+            busy: false,
         })
     }
 }
@@ -67,6 +69,9 @@ impl Provider for Prov {
     fn set_current_path(&mut self, path: &str) {
         self.path = path.to_owned();
     }
+    fn is_busy(&self) -> bool {
+        self.busy
+    }
     fn commands(&self) -> Vec<String> {
         match self.name.as_str() {
             "terminal" if self.shell => vec!["browse".to_owned()],
@@ -81,6 +86,7 @@ impl Provider for Prov {
         _kind: i32,
         _error: &mut String,
     ) -> Option<FfonElement> {
+        self.busy = command == "busy";
         self.shell = command == "shell";
         None
     }
@@ -421,4 +427,111 @@ fn not_in_a_window_with_one_page_or_a_launcher() {
         plain(&mut r, Keycode::G);
         assert_eq!((r.coordinate, r.tabs.len()), (Coordinate::General, 1));
     }
+}
+
+// ---------------------------------------------------------------------------
+// The most tabs there can be
+// ---------------------------------------------------------------------------
+
+/// [`renderer`] with as many tabs as there can be. The first is the oldest, in `games`.
+fn with_all_tabs() -> AppRenderer {
+    let mut r = renderer();
+    plain(&mut r, Keycode::Left);
+    plain(&mut r, Keycode::Down);
+    ctrl(&mut r, Keycode::T);
+    plain(&mut r, Keycode::Up);
+    plain(&mut r, Keycode::Right);
+    while r.tabs.len() < MAX_TABS {
+        ctrl(&mut r, Keycode::T);
+    }
+    assert_eq!(r.error_message, "");
+    assert_eq!(first(&r), [1]);
+    r
+}
+
+fn first(r: &AppRenderer) -> &[usize] {
+    r.tabs[0].current_id.as_slice()
+}
+
+const CLOSED: &str = "There can be 128 tabs, so the oldest was closed: games";
+
+/// As many tabs as there can be, the last one active, and the oldest gone.
+fn oldest_closed(r: &mut AppRenderer) {
+    assert_eq!((r.tabs.len(), r.active_tab), (MAX_TABS, MAX_TABS - 1));
+    assert_eq!(r.tab_timelines.len(), MAX_TABS);
+    let mut order = r.tab_mru.clone();
+    assert_eq!(order[0], MAX_TABS - 1);
+    order.sort();
+    assert!(order.into_iter().eq(0..MAX_TABS));
+    assert_ne!(first(r), [1]);
+    assert_eq!(r.coordinate, Coordinate::General);
+    assert_eq!(r.error_message, CLOSED);
+    assert!(said(r).ends_with(CLOSED), "{:?}", said(r));
+    // The next frame does not say it again, over the tab it also names.
+    let before = said(r);
+    r.announce_error_if_new();
+    assert_eq!(said(r), before);
+}
+
+#[test]
+fn one_tab_too_many_closes_the_oldest() {
+    let _locale = crate::app_state::locale_test_lock();
+    let mut r = with_all_tabs();
+    ctrl(&mut r, Keycode::T);
+    assert!(said(&r).starts_with("tab 128/128: files"), "{}", said(&r));
+    oldest_closed(&mut r);
+
+    let mut r = with_all_tabs();
+    plain(&mut r, Keycode::T);
+    assert_eq!(r.coordinate, Coordinate::TabSwitcher);
+    plain(&mut r, Keycode::Up);
+    plain(&mut r, Keycode::Return);
+    oldest_closed(&mut r);
+}
+
+#[test]
+fn goto_mode_closes_the_oldest_at_enter_and_none_at_escape() {
+    let _locale = crate::app_state::locale_test_lock();
+    let mut r = with_all_tabs();
+    plain(&mut r, Keycode::G);
+    plain(&mut r, Keycode::Escape);
+    assert_eq!(r.tabs.len(), MAX_TABS);
+    assert_eq!(first(&r), [1]);
+    assert_eq!(r.error_message, "");
+
+    plain(&mut r, Keycode::G);
+    plain(&mut r, Keycode::Return);
+    oldest_closed(&mut r);
+}
+
+#[test]
+fn the_oldest_is_the_one_used_longest_ago() {
+    let mut r = with_all_tabs();
+    // Used again, so the second is the oldest now.
+    ctrl(&mut r, Keycode::_1);
+    ctrl(&mut r, Keycode::T);
+    assert_eq!(r.tabs.len(), MAX_TABS);
+    assert_eq!(first(&r), [1]);
+    assert_eq!(r.active_tab, 1);
+}
+
+#[test]
+fn a_tab_in_which_something_runs_is_passed_over() {
+    let mut r = with_all_tabs();
+    let Some(shell) = r.tabs[0].providers.get_mut(2) else {
+        panic!("no terminal");
+    };
+    shell.handle_command("busy", "", 0, &mut String::new());
+    ctrl(&mut r, Keycode::T);
+    assert_eq!(r.tabs.len(), MAX_TABS);
+    assert_eq!(first(&r), [1], "the second went");
+
+    // Something runs in all of them, and the oldest goes after all.
+    let parked = r.tabs.iter_mut().flat_map(|t| &mut t.providers);
+    for p in parked.chain(&mut r.providers) {
+        p.handle_command("busy", "", 0, &mut String::new());
+    }
+    ctrl(&mut r, Keycode::T);
+    assert_eq!(r.tabs.len(), MAX_TABS);
+    assert_ne!(first(&r), [1]);
 }

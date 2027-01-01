@@ -3,7 +3,9 @@
 //! Each function corresponds to one key action and mutates `AppRenderer`
 //! in-place. Rendering is triggered by setting `needs_redraw = true`.
 
-use crate::app_state::{AppRenderer, CommandPhase, Coordinate, History, Task, WindowAction};
+use crate::app_state::{
+    AppRenderer, CommandPhase, Coordinate, History, MAX_TABS, Task, WindowAction,
+};
 use crate::list;
 use crate::provider::{LevelTexts, RowSegment, row_id};
 use sicompass_sdk::ffon::{FfonElement, IdArray, get_ffon_at_id, next_layer_exists};
@@ -186,18 +188,12 @@ fn pop_last_placeholder_structural(r: &mut AppRenderer) {
 
 /// Drop the per-keystroke `TextChunk` entries recorded while the user typed a
 /// file/dir name, so the following `FsOp::Create`/`Rename` is the single undo
-/// step for the whole operation. `session_start` is the timeline length
-/// captured at insert-mode entry (`InsertSession::timeline_position_at_start`).
+/// step for the whole operation. `session_start` is the timeline's mark
+/// captured at insert-mode entry (`InsertSession::timeline_mark_at_start`).
 /// No-op when there was no insert session.
 fn collapse_typed_name_chunks(r: &mut AppRenderer, session_start: Option<usize>) {
     let Some(start) = session_start else { return };
-    let tl = r.active_timeline_mut();
-    let cut = start.min(tl.entries.len());
-    tl.entries.truncate(cut);
-    tl.position = 0;
-    tl.last_text_id = None;
-    tl.last_text_edit_at = None;
-    tl.coalesce_break = true;
+    r.active_timeline_mut().rewind(start);
 }
 
 /// Push an `FsOp` entry onto the active tab's timeline.
@@ -3939,9 +3935,9 @@ pub fn handle_enter_insert(r: &mut AppRenderer) {
     // that funnel through `handle_escape` won't revert the FFON — Escape
     // means cancel, Enter means commit.
     let session = r.insert_session.take();
-    // Timeline index of the first per-keystroke TextChunk for this edit — used
+    // Timeline mark of the first per-keystroke TextChunk for this edit — used
     // to retarget those chunks once a provider commit shifts the element.
-    let session_start = session.as_ref().map(|s| s.timeline_position_at_start);
+    let session_start = session.as_ref().map(|s| s.timeline_mark_at_start);
 
     // Get current element's raw key/value. When a session is active, prefer
     // the session's original snapshot so downstream reads (`old_content`,
@@ -4008,7 +4004,7 @@ pub fn handle_enter_insert(r: &mut AppRenderer) {
                 let cancel = r.placeholder_cancel.take();
                 let undo_id = r.current_id.clone();
                 let typed = TypedRow::at_cursor(r);
-                let tl_before = r.active_timeline().entries.len();
+                let tl_before = r.active_timeline().mark();
                 let committed = crate::provider::commit_edit(r, &old_content, &name);
                 if refused(r, committed, session, cancel) {
                     return;
@@ -4026,7 +4022,7 @@ pub fn handle_enter_insert(r: &mut AppRenderer) {
                 // empty file — a content edit, not a file creation), that entry
                 // owns the undo step; the app must not also record an
                 // `FsOp::Create` for it.
-                let provider_recorded = r.active_timeline().entries.len() > tl_before;
+                let provider_recorded = r.active_timeline().mark() > tl_before;
                 if committed {
                     // Prefer a sub-tree refresh (updates only the parent Obj's children)
                     // because `refresh_current_directory` rebuilds the entire provider root
@@ -4134,7 +4130,7 @@ pub fn handle_enter_insert(r: &mut AppRenderer) {
                 // Passes `key:` — the trailing colon signals Obj creation to `update_body_leaf`.
                 let undo_id = r.current_id.clone();
                 let typed = TypedRow::at_cursor(r);
-                let tl_before = r.active_timeline().entries.len();
+                let tl_before = r.active_timeline().mark();
                 let committed = crate::provider::commit_edit(r, &old_content, &format!("{key}:"));
                 if refused(r, committed, session, cancel) {
                     return;
@@ -4150,7 +4146,7 @@ pub fn handle_enter_insert(r: &mut AppRenderer) {
                 // See the `PlaceholderKind::Str` arm: a provider-recorded entry
                 // (e.g. a `header:` typed as the first line of an empty file)
                 // owns the undo step, so skip the `FsOp::Create`.
-                let provider_recorded = r.active_timeline().entries.len() > tl_before;
+                let provider_recorded = r.active_timeline().mark() > tl_before;
                 if committed {
                     if !crate::provider::refresh_subtree_parent(r) {
                         crate::provider::refresh_current_directory(r);
@@ -6366,7 +6362,7 @@ pub(crate) fn begin_insert_session(r: &mut AppRenderer) {
     r.insert_session = Some(InsertSession {
         original_element: elem,
         original_id: r.current_id.clone(),
-        timeline_position_at_start: r.active_timeline().entries.len(),
+        timeline_mark_at_start: r.active_timeline().mark(),
     });
 }
 
@@ -6476,7 +6472,7 @@ pub(crate) fn rewrite_last_text_chunk_after(
 }
 
 /// Retarget the per-keystroke TextChunks of the just-finished insert session
-/// (timeline entries at or after `session_start`) onto `committed_id`, and
+/// (timeline entries recorded since `session_start`) onto `committed_id`, and
 /// point the tail chunk's `after` at `committed`. `commit_edit` plus the
 /// sub-tree refresh can shift the edited element's index — the transient
 /// I_PLACEHOLDER seeded for the edit collapses away when the body Obj is
@@ -6492,7 +6488,7 @@ fn retarget_insert_session_chunks(
     use sicompass_sdk::timeline::TimelineEntry;
     let tl = r.active_timeline_mut();
     let end = tl.entries.len();
-    for i in session_start..end {
+    for i in tl.since(session_start)..end {
         if let Some(TimelineEntry::TextChunk { id, after, .. }) = tl.entries.get_mut(i) {
             *id = committed_id.clone();
             if i + 1 == end {
@@ -6503,7 +6499,7 @@ fn retarget_insert_session_chunks(
 }
 
 /// Discard the active insert session: restore the FFON snapshot taken at
-/// insert-mode entry and truncate the timeline back to its pre-session length.
+/// insert-mode entry and rewind the timeline to where it was.
 /// Called from `handle_escape` (cancel) so per-keystroke TextChunks recorded
 /// during the abandoned edit don't survive into undo history.
 pub(crate) fn cancel_insert_session(r: &mut AppRenderer) {
@@ -6533,14 +6529,8 @@ pub(crate) fn cancel_insert_session(r: &mut AppRenderer) {
             p.set_input_value(&restored);
         }
     }
-    // Truncate timeline back to pre-session length and clear merge state.
-    let tl = r.active_timeline_mut();
-    let target_len = session.timeline_position_at_start.min(tl.entries.len());
-    tl.entries.truncate(target_len);
-    tl.position = 0;
-    tl.last_text_id = None;
-    tl.last_text_edit_at = None;
-    tl.coalesce_break = true;
+    r.active_timeline_mut()
+        .rewind(session.timeline_mark_at_start);
 }
 
 // ---------------------------------------------------------------------------
@@ -9684,7 +9674,48 @@ pub fn handle_tab_new(r: &mut AppRenderer) {
         return;
     }
     open_tab(r, NewTab::LikeThisOne);
+    let closed = close_oldest_tabs(r);
     after_tab_change(r);
+    tell_closed_tabs(r, &closed);
+}
+
+/// Close the tabs there are too many of ([`MAX_TABS`]), the one used longest ago first, and
+/// never the active one. A tab in which something runs is only closed when something runs
+/// in all of them. Returns what the closed tabs were called.
+pub fn close_oldest_tabs(r: &mut AppRenderer) -> Vec<String> {
+    let mut closed = Vec::new();
+    while r.tabs.len() > MAX_TABS {
+        let oldest = || r.tab_mru.iter().rev().filter(|&&i| i != r.active_tab);
+        let Some(&idx) = oldest()
+            .find(|&&i| !tab_busy(r, i))
+            .or_else(|| oldest().next())
+        else {
+            break;
+        };
+        closed.push(list::tab_pid_and_path(r, idx).1);
+        remove_tab(r, idx);
+    }
+    closed
+}
+
+/// Say which tabs [`close_oldest_tabs`] closed, in the header and after what is being said.
+fn tell_closed_tabs(r: &mut AppRenderer, closed: &[String]) {
+    if closed.is_empty() {
+        return;
+    }
+    let text = crate::visual::say(
+        "tabs-oldest-closed",
+        &[
+            ("count", &MAX_TABS.to_string()),
+            ("name", &closed.join(", ")),
+        ],
+    );
+    let said = r.pending_announcement.take().unwrap_or_default();
+    let said = said.trim_end_matches('\u{200B}');
+    announce_text(r, &format!("{said}. {text}"));
+    // It is said already.
+    r.last_spoken_error = text.clone();
+    r.error_message = text;
 }
 
 /// Where a new tab starts.
@@ -9850,7 +9881,10 @@ pub fn handle_enter_goto(r: &mut AppRenderer) {
         slot.current_id = r.current_id.clone();
         slot.provider_path = path;
     }
+    // Only now, because Escape would have closed the new tab again.
+    let closed = close_oldest_tabs(r);
     persist_tabs(r);
+    tell_closed_tabs(r, &closed);
 }
 
 /// Escape in goto mode: close the tab it opened and go back to the one before it, which

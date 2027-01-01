@@ -843,6 +843,59 @@ fn a_job_makes_its_tab_busy_and_goes_on_in_another() {
     assert_eq!(f.names(), ["b"]);
 }
 
+fn fill_history(r: &mut AppRenderer) {
+    for _ in 0..crate::app_state::TIMELINE_CAPACITY + 10 {
+        crate::state::record_entry(
+            r,
+            TimelineEntry::ProviderOp {
+                provider_idx: 0,
+                command: String::new(),
+                payload: FfonElement::new_str(""),
+                label: String::new(),
+            },
+        );
+    }
+}
+
+#[test]
+fn a_job_keeps_its_step_in_a_full_history_until_it_is_done() {
+    let (mut r, f) = folder(&["a", "b"]);
+    f.hold(true);
+    // The cut runs, and the paste of it waits.
+    ctrl(&mut r, Keycode::X);
+    ctrl(&mut r, Keycode::V);
+    fill_history(&mut r);
+    f.hold(false);
+    finish_jobs(&mut r);
+    assert_eq!(f.names(), ["a", "b"], "the paste found its step");
+
+    fill_history(&mut r);
+    let entries = &r.active_timeline().entries;
+    assert_eq!(entries.len(), crate::app_state::TIMELINE_CAPACITY);
+    assert!(
+        !entries
+            .iter()
+            .any(|e| matches!(e, TimelineEntry::Visual { .. })),
+        "and is a step like any other once it is done"
+    );
+}
+
+#[test]
+fn escape_leaves_no_typing_behind_when_a_job_that_did_nothing_lost_its_step() {
+    let (mut r, f) = folder(&["a-locked", "b"]);
+    f.hold(true);
+    plain(&mut r, Keycode::Delete);
+    plain(&mut r, Keycode::Down);
+    plain(&mut r, Keycode::I);
+    assert_eq!(r.coordinate, Coordinate::Insert);
+    handlers::handle_input(&mut r, "x");
+    f.hold(false);
+    finish_jobs(&mut r);
+    plain(&mut r, Keycode::Escape);
+    let typed = |e: &TimelineEntry| matches!(e, TimelineEntry::TextChunk { .. });
+    assert!(!r.active_timeline().entries.iter().any(typed));
+}
+
 #[test]
 fn several_files_are_one_buffer_that_pastes_them_all() {
     let (mut r, f) = folder(&["a", "b", "c"]);

@@ -99,6 +99,18 @@ impl Queue {
         self.running.is_some() || !self.waiting.is_empty()
     }
 
+    /// Whether a job that runs or waits works from this step.
+    pub(crate) fn needs(&self, entry: &TimelineEntry) -> bool {
+        let TimelineEntry::Visual { id, .. } = entry else {
+            return false;
+        };
+        self.running
+            .iter()
+            .map(|j| &j.request)
+            .chain(&self.waiting)
+            .any(|q| q.visual == *id)
+    }
+
     fn will_cut_to(&self, files: &[String]) -> bool {
         self.running
             .iter()
@@ -662,6 +674,8 @@ fn drop_visual(timeline: &mut Timeline, visual: u64) {
     };
     if at >= timeline.entries.len() - timeline.position {
         timeline.position -= 1;
+    } else {
+        timeline.removed += 1;
     }
     timeline.entries.remove(at);
     timeline.coalesce_break = true;

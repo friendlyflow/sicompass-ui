@@ -2009,7 +2009,7 @@ pub(crate) fn tab_breadcrumb(ffon: &[FfonElement], id: &IdArray) -> String {
 /// The active tab reads from the live FFON tree / cursor; inactive tabs read
 /// from their parked snapshot (`tab.ffon` is content-only, parallel to
 /// `tab.providers`).
-fn tab_pid_and_path(r: &AppRenderer, ti: usize) -> (Option<u32>, String) {
+pub(crate) fn tab_pid_and_path(r: &AppRenderer, ti: usize) -> (Option<u32>, String) {
     if ti == r.active_tab {
         // `process_id` defaults to `None` on the trait, and only a provider that
         // owns a child process overrides it — so the first one that reports a

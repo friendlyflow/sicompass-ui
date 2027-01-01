@@ -78,6 +78,8 @@ mod goto_tests;
 #[cfg(test)]
 mod launcher_mode_tests;
 #[cfg(test)]
+mod limits_tests;
+#[cfg(test)]
 mod meta_tests;
 #[cfg(test)]
 mod pointer_tests;

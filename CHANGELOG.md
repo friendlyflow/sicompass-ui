@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- There can be 128 tabs. One more closes the one used longest ago, and the header and the screen reader say which. A tab in which a program runs is passed over, unless one runs in every other tab. Goto mode closes it at Enter, so Escape there loses nothing. An embedder that restores more calls `handlers::close_oldest_tabs`.
+- A tab keeps its last 128 steps to undo. It was 1024.
+- Escape out of an edit takes what was typed out of the undo history, also when the history is full and when something was undone just before. It stayed there. Escape without having typed keeps what can be redone.
+- In a full history, a new row that its program saves itself is one step to undo. The app added a step of its own, whose undo took the file away.
+- A file job that runs or waits keeps its step in a full history. A paste that waited for a cut did nothing once its step had been dropped.
 - A program's row in the list may be empty until the user goes into it, so an app can start a program only then. A tab restored inside such a program, or opened with Ctrl+T, fetches its rows first, and Ctrl+F on the list of programs fetches those of every program that has none yet.
 - Insert scroll mode: a field taller than the window can be edited. The text scrolls along with the caret, and the wheel scrolls it without moving the caret. `i` and `a` open it by themselves on such a field, and the header, the screen reader and the modes manual name it. The caret went off the bottom of the window.
 - Ctrl+F in such a field scrolls to the match.
