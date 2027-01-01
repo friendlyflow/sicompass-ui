@@ -71,7 +71,7 @@ struct SubtreeWalk {
 
 /// An `Obj` worth visiting.
 fn worth_a_visit(key: &str) -> bool {
-    !tags::has_link(key) && key != "meta"
+    !tags::has_link(key) && !tags::has_meta(key)
 }
 
 impl SubtreeWalk {

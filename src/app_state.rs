@@ -138,7 +138,7 @@ impl From<ash::LoadingError> for SiError {
 
 /// Where the beginner's manual (Tab, [`Coordinate::Manual`]) takes its lines: the
 /// Fluent keys `<prefix>-01` to `<prefix>-<lines>`, read in that order. The
-/// default is the application's own manual, `manual-01` to `manual-30` in this
+/// default is the application's own manual, `manual-01` to `manual-33` in this
 /// crate's locale files. An embedder with its own manual registers its keys in
 /// every language it offers and sets [`AppRenderer::manual`]. The rules the
 /// lines are written to are in `docs/manual-guidelines.md`.
@@ -298,6 +298,10 @@ pub enum Coordinate {
     /// A question with `no` and `yes`, before something that cannot be undone
     /// ([`crate::trash::Confirm`]). Behaves like [`Coordinate::ConfirmCloseTab`].
     Confirm,
+    /// What every mode is for (Ctrl+Shift+M), a line to a mode, with the cursor on the one
+    /// it was opened from. A list like the beginner's manual: behaves like
+    /// [`Coordinate::Manual`], see [`Coordinate::base`].
+    ModesManual,
     /// `v`: the current list with a checkbox on every row, and one action for all the
     /// checked ones ([`crate::visual`]). Not [`Coordinate::Visual`], which is a text
     /// field's mode of the same name.
@@ -350,6 +354,7 @@ impl Coordinate {
             Coordinate::Goto => Coordinate::SimpleSearch,
             Coordinate::Trash => Coordinate::General,
             Coordinate::Confirm => Coordinate::ConfirmCloseTab,
+            Coordinate::ModesManual => Coordinate::Manual,
             other => other,
         }
     }
@@ -363,7 +368,7 @@ impl Coordinate {
     /// Every variant. Exists so the locale-coverage test can assert that each
     /// mode resolves in all four bundles without a hand-maintained list that
     /// silently misses a new variant.
-    pub const ALL: [Coordinate; 24] = [
+    pub const ALL: [Coordinate; 25] = [
         Coordinate::General,
         Coordinate::Insert,
         Coordinate::InElement,
@@ -385,6 +390,7 @@ impl Coordinate {
         Coordinate::Goto,
         Coordinate::Trash,
         Coordinate::Confirm,
+        Coordinate::ModesManual,
         Coordinate::VisualList,
         Coordinate::SessionFirstCommand,
         Coordinate::SecondCommand,
@@ -420,6 +426,7 @@ impl Coordinate {
             Coordinate::Goto => "goto mode",
             Coordinate::Trash => "trash mode",
             Coordinate::Confirm => "confirm mode",
+            Coordinate::ModesManual => "modes manual mode",
             Coordinate::VisualList => "visual mode",
             Coordinate::SessionFirstCommand => "first command mode",
             Coordinate::SecondCommand => "second command mode",
@@ -432,7 +439,18 @@ impl Coordinate {
     /// translation is registered.
     pub fn display_label(self) -> String {
         crate::shortcuts::register_translations();
-        let key = match self {
+        let key = self.label_key();
+        let resolved = sicompass_sdk::localize::t(key);
+        if resolved == key {
+            self.as_str().to_owned()
+        } else {
+            resolved
+        }
+    }
+
+    /// The Fluent key of the mode's name.
+    fn label_key(self) -> &'static str {
+        match self {
             Coordinate::General => "mode-general",
             Coordinate::InElement => "mode-in-element",
             Coordinate::Insert => "mode-insert",
@@ -454,17 +472,57 @@ impl Coordinate {
             Coordinate::Goto => "mode-goto",
             Coordinate::Trash => "mode-trash",
             Coordinate::Confirm => "mode-confirm",
+            Coordinate::ModesManual => "mode-modes-manual",
             Coordinate::VisualList => "mode-visual",
             Coordinate::SessionFirstCommand => "mode-first-command",
             Coordinate::SecondCommand => "mode-second-command",
-        };
-        let resolved = sicompass_sdk::localize::t(key);
-        if resolved == key {
-            self.as_str().to_owned()
-        } else {
-            resolved
         }
     }
+
+    /// The mode's id in the locale files: its name is `mode-<id>`, and what the modes
+    /// manual says about it `modes-manual-<id>`.
+    pub fn id(self) -> &'static str {
+        self.label_key().trim_start_matches("mode-")
+    }
+}
+
+/// The application's modes manual (Ctrl+Shift+M): the id of every mode a user can be in
+/// ([`Coordinate::id`]), what one meets first before the rest. `normal` is not in it, because
+/// nothing enters it, and `controls` is a mode by name only (`CommandPhase::Controls`).
+pub const MODES_MANUAL: &[&str] = &[
+    "general",
+    "insert",
+    "search",
+    "extended-search",
+    "input-search",
+    "scroll",
+    "scroll-search",
+    "in-element",
+    "visual",
+    "command",
+    "first-command",
+    "second-command",
+    "goto",
+    "tab-switcher",
+    "paste",
+    "trash",
+    "timeline",
+    "dashboard",
+    "controls",
+    "confirm",
+    "confirm-close-tab",
+    "manual",
+    "meta",
+    "modes-manual",
+];
+
+/// What the modes manual says about the mode with this id, in the language in use: the
+/// Fluent key `modes-manual-<id>`. Empty when the key is missing.
+pub fn modes_manual_line(id: &str) -> String {
+    crate::shortcuts::register_translations();
+    let key = format!("modes-manual-{id}");
+    let line = sicompass_sdk::localize::t(&key);
+    if line == key { String::new() } else { line }
 }
 
 /// Pending edit task — mirrors the C `Task` enum.
@@ -899,6 +957,12 @@ pub struct AppRenderer {
     /// The mode the manual was opened from, which Escape goes back to. Its own, because
     /// Meta and Scroll mode opened inside the manual overwrite `previous_coordinate`.
     pub manual_return: Coordinate,
+    /// The manual that is on screen, or under a search, scroll or meta mode opened from it:
+    /// [`Coordinate::Manual`] or [`Coordinate::ModesManual`].
+    pub manual_open: Coordinate,
+    /// Where Escape goes from the modes manual: the mode it was opened from, and the row
+    /// when that is the beginner's manual.
+    pub modes_manual_return: (Coordinate, usize),
     /// A search opened from the beginner's manual searches the manual's lines, not the
     /// elements of the list underneath.
     pub search_in_manual: bool,
@@ -1223,10 +1287,15 @@ pub struct AppRenderer {
 
     // ---- Embedder ----------------------------------------------------------
     /// Which lines the beginner's manual (Tab) reads. See [`ManualText`]. The
-    /// application keeps the default, the app's own 26 lines. The greeter names
+    /// application keeps the default, the app's own 33 lines. The greeter names
     /// its own, because the app's lines speak of programs, tabs and a Store that a
     /// login screen does not have.
     pub manual: ManualText,
+    /// The modes the modes manual (Ctrl+Shift+M) has a line for, in this order, see
+    /// [`MODES_MANUAL`]. The greeter names the ones it has.
+    pub modes_manual: &'static [&'static str],
+    /// Whether the meta of a list is on screen, in every program ([`crate::meta`]).
+    pub meta_shown: bool,
     /// The window shows one provider's page and nothing above it: the list of
     /// providers (one row, the provider's name) is out of reach. The page has no
     /// parent line, Left does nothing on it, double Home and a double Ctrl+F stop
@@ -1468,6 +1537,8 @@ impl AppRenderer {
             manual_scroll: false,
             manual_index: 0,
             manual_return: Coordinate::General,
+            manual_open: Coordinate::Manual,
+            modes_manual_return: (Coordinate::General, 0),
             search_in_manual: false,
             element_image_view: false,
             row_scroll: 0.0,
@@ -1571,6 +1642,8 @@ impl AppRenderer {
             motion: crate::motion::Motion::default(),
             line_numbers: LineNumbers::None,
             manual: ManualText::default(),
+            modes_manual: MODES_MANUAL,
+            meta_shown: false,
             single_page: false,
             launcher_mode: false,
             launcher_window: false,
@@ -2459,17 +2532,15 @@ impl AppRenderer {
         // not on screen.
         let position = if self.search_found_nothing() {
             0
-        } else if self.coordinate == Coordinate::Paste {
-            // Its rows are not the level's, which the cursor id stays on.
-            self.list_index + 1
-        } else if self.coordinate == Coordinate::VisualList {
-            // A search can still narrow the list here.
-            self.list_index + 1
-        } else if self.coordinate.base() == Coordinate::ConfirmCloseTab {
-            // No and yes, over whatever row it was asked on.
+        } else if !crate::handlers::list_row_is_cursor_id(self)
+            || self.coordinate == Coordinate::VisualList
+        {
+            // Its rows are not the level's, which the cursor id stays on, or a search can
+            // still narrow them.
             self.list_index + 1
         } else {
-            last_id + 1
+            // A hidden meta is in the level and not on screen.
+            crate::meta::row_of(self, last_id).unwrap_or(0) + 1
         };
         format!("{mode}, layer: {depth} list: {position}/{total}")
     }
@@ -2625,7 +2696,15 @@ impl AppRenderer {
     pub fn sync_list_index_from_current_id(&mut self) {
         let raw = self.current_id.last();
         let pos = if self.filtered_list_indices.is_empty() {
-            self.total_list.iter().position(|it| it.id.last() == raw)
+            // Where the row is unless more than the meta is left out, without a walk
+            // through a list that can be very long.
+            let at = raw.and_then(|at| crate::meta::row_of(self, at));
+            at.filter(|&at| {
+                self.total_list
+                    .get(at)
+                    .is_some_and(|it| it.id.last() == raw)
+            })
+            .or_else(|| self.total_list.iter().position(|it| it.id.last() == raw))
         } else {
             self.filtered_list_indices
                 .iter()
@@ -2827,6 +2906,7 @@ impl AppState {
             .renderer
             .sheets
             .set_user(hooks.user_stylesheet().as_deref());
+        state.renderer.meta_shown = hooks.read_meta_shown();
         state.renderer.hooks = hooks;
         for p in providers {
             crate::registry::register_provider(&mut state.renderer, p);
@@ -3089,6 +3169,7 @@ mod tests {
         assert_eq!(Coordinate::Goto.base(), Coordinate::SimpleSearch);
         assert_eq!(Coordinate::Trash.base(), Coordinate::General);
         assert_eq!(Coordinate::Confirm.base(), Coordinate::ConfirmCloseTab);
+        assert_eq!(Coordinate::ModesManual.base(), Coordinate::Manual);
         // Every other variant is its own base, so `base()` can be applied at a
         // dispatch site without changing what any existing mode matches.
         for c in Coordinate::ALL {
@@ -3099,6 +3180,7 @@ mod tests {
                     | Coordinate::Goto
                     | Coordinate::Trash
                     | Coordinate::Confirm
+                    | Coordinate::ModesManual
             ) {
                 continue;
             }
@@ -3140,7 +3222,7 @@ mod tests {
             assert!(!seen.contains(&c), "{c:?} listed twice");
             seen.push(c);
         }
-        assert_eq!(Coordinate::ALL.len(), 24);
+        assert_eq!(Coordinate::ALL.len(), 25);
     }
 
     #[test]

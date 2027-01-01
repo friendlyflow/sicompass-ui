@@ -304,13 +304,14 @@ fn apply_select_path(r: &mut AppRenderer, path: &[usize]) -> bool {
     for (level, &want) in path.iter().enumerate() {
         // Clamped, so a request built against a tree that has since shrunk lands
         // on something real instead of off the end.
-        let len = r.active_list_len();
+        // In the tree, where a hidden meta has its place too.
+        let len = sicompass_sdk::ffon::get_ffon_at_id(&r.ffon, &r.current_id)
+            .map_or(0, <[sicompass_sdk::ffon::FfonElement]>::len);
         if len == 0 {
             break;
         }
-        let idx = want.min(len - 1);
-        r.current_id.set_last(idx);
-        r.list_index = idx;
+        r.current_id.set_last(want.min(len - 1));
+        r.sync_list_index_from_current_id();
         if level + 1 < path.len() {
             crate::handlers::handle_right(r);
             // The row had no next level, so this is as far as the path goes.
@@ -320,7 +321,7 @@ fn apply_select_path(r: &mut AppRenderer, path: &[usize]) -> bool {
         }
     }
     crate::list::create_list_current_layer(r);
-    r.list_index = r.current_id.last().unwrap_or(0);
+    r.sync_list_index_from_current_id();
     r.speak_current_element();
     r.current_id != before
 }

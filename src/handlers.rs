@@ -37,6 +37,7 @@ pub(crate) fn list_row_is_cursor_id(r: &AppRenderer) -> bool {
             Coordinate::Meta
                 | Coordinate::TimelineView
                 | Coordinate::Manual
+                | Coordinate::ModesManual
                 | Coordinate::ConfirmCloseTab
                 | Coordinate::Confirm
                 | Coordinate::Paste
@@ -491,6 +492,13 @@ pub fn navigate_right_raw(r: &mut AppRenderer) -> bool {
     }
 
     if has_children {
+        // A list that holds only its meta offers the `i` row too.
+        if let Some(FfonElement::Obj(obj)) =
+            crate::provider::get_ffon_at_id_mut(&mut r.ffon, &item_id)
+                .and_then(|rows| rows.get_mut(item_id.last().unwrap_or(0)))
+        {
+            crate::provider::seed_insert_placeholder(&mut obj.children);
+        }
         // In-place navigation: the object already has children (pre-loaded).
         // Push the path segment so the provider path stays in sync with the navigation
         // depth — mirrors C's providerNavigateRight which always pushes (shouldPushPath =
@@ -539,9 +547,7 @@ pub fn navigate_right_raw(r: &mut AppRenderer) -> bool {
         // descent itself has to work: `:` runs the shell in the folder being
         // listed, so a folder with no subfolders is only reachable as a working
         // directory by stepping into it first.
-        if children.is_empty() {
-            children.push(FfonElement::Str(I_PLACEHOLDER.to_owned()));
-        }
+        crate::provider::seed_insert_placeholder(&mut children);
         let last_idx = item_id.last().unwrap_or(0);
         if let Some(siblings) = crate::provider::get_ffon_at_id_mut(&mut r.ffon, &item_id)
             && let Some(FfonElement::Obj(obj)) = siblings.get_mut(last_idx)
@@ -605,7 +611,6 @@ pub fn apply_rendered_pages(r: &mut AppRenderer) -> bool {
     if filled.contains(&cursor_parent) {
         r.current_id.set_last(0);
         list::create_list_current_layer(r);
-        r.list_index = 0;
         r.needs_redraw = true;
         return true;
     }
@@ -837,7 +842,7 @@ fn focus_session_row(r: &mut AppRenderer, id: Option<&str>, label: Option<&str>)
     };
     r.current_id.set_last(idx);
     list::create_list_current_layer(r);
-    r.list_index = idx;
+    r.sync_list_index_from_current_id();
     r.scroll_offset = 0;
     r.needs_redraw = true;
 }
@@ -870,7 +875,7 @@ pub fn handle_session_row_delete(r: &mut AppRenderer) {
         .unwrap_or(0);
     r.current_id.set_last((row + 1).min(len.saturating_sub(1)));
     list::create_list_current_layer(r);
-    r.list_index = r.current_id.last().unwrap_or(0);
+    r.sync_list_index_from_current_id();
     r.scroll_offset = 0;
     r.needs_redraw = true;
 }
@@ -1028,24 +1033,22 @@ pub fn navigate_left_raw(r: &mut AppRenderer) -> bool {
         return false; // already at root
     }
 
-    // Check if the parent element has a <link> or is "meta" — skip pop_path for
-    // those (mirrors C's providerNavigateLeft: parentIsLink / parentIsMeta).
-    let (parent_is_link, parent_is_meta) = {
+    // A row with a <link> is no segment of the provider's path, so there is none to
+    // take off.
+    let parent_is_link = {
         let mut parent_id = r.current_id.clone();
         parent_id.pop();
         let parent_idx = parent_id.last().unwrap_or(0);
         match get_ffon_at_id(&r.ffon, &parent_id).and_then(|a| a.get(parent_idx)) {
-            Some(sicompass_sdk::ffon::FfonElement::Obj(obj)) => {
-                (tags::has_link(&obj.key), obj.key == "meta")
-            }
-            _ => (false, false),
+            Some(sicompass_sdk::ffon::FfonElement::Obj(obj)) => tags::has_link(&obj.key),
+            _ => false,
         }
     };
 
     // Unified in-memory navigation: the tree is held in `r.ffon` at full depth,
     // so Left is simply pop the provider path one segment and pop `current_id`
     // one level. No re-fetch — the parent level is already in memory.
-    if !parent_is_link && !parent_is_meta {
+    if !parent_is_link {
         crate::provider::pop_path(r);
     }
     r.current_id.pop();
@@ -1093,6 +1096,16 @@ pub fn handle_left(r: &mut AppRenderer) {
         refuse_leaving_command_layer(r);
         return;
     }
+    let parent = r.current_id.depth().saturating_sub(1);
+    if leave_to_depth(r, parent) {
+        speak_back_arrow(r);
+        r.needs_redraw = true;
+    }
+}
+
+/// Go out of the lists the cursor is in until it stands `depth` levels deep, as one step to
+/// undo. Returns whether it got there.
+pub(crate) fn leave_to_depth(r: &mut AppRenderer, depth: usize) -> bool {
     let pre_nav_id = r.current_id.clone();
     // Gate from_path on origin depth: at depth 1 (provider list) there is no
     // meaningful path to track. Every plugin reports its `current_path()`
@@ -1102,14 +1115,16 @@ pub fn handle_left(r: &mut AppRenderer) {
     } else {
         None
     };
-    if navigate_left_raw(r) {
+    while r.current_id.depth() > depth && navigate_left_raw(r) {}
+    let moved = r.current_id.depth() < pre_nav_id.depth();
+    if moved {
         r.scroll_offset = 0;
         list::create_list_current_layer(r);
         r.sync_current_id_from_list();
         r.caret.reset(sdl_ticks());
         // Emit a TimelineEntry::Navigate for the unified undo stack.
         let provider_idx = r.current_id.get(0).unwrap_or(0);
-        // Gate to_path on destination depth: handle_left can pop back to
+        // Gate to_path on destination depth: this can pop back to
         // depth 1, where the cursor leaves the provider's path zone.
         let to_path = if r.current_id.depth() >= 2 {
             Some(crate::provider::current_path(r).to_owned())
@@ -1125,9 +1140,8 @@ pub fn handle_left(r: &mut AppRenderer) {
             kind: sicompass_sdk::timeline::NavKind::ArrowLeft,
         };
         crate::state::record_entry(r, entry);
-        speak_back_arrow(r);
-        r.needs_redraw = true;
     }
+    moved && r.current_id.depth() == depth
 }
 
 /// Walk back from `cur` consuming up to `budget` visual lines.
@@ -1243,18 +1257,20 @@ fn page(r: &mut AppRenderer, down: bool) {
         }
         Coordinate::General => {
             let before = focused_label(r);
-            if let Some(slice) = sicompass_sdk::ffon::get_ffon_at_id(&r.ffon, &r.current_id) {
-                let len = slice.len();
-                if len > 0 {
-                    let cursor = r.current_id.last().unwrap_or(0).min(len - 1);
-                    let new_id = page_list(r, cursor, len, down);
-                    let view = (r.scroll_offset_exact, r.scroll_offset);
-                    let from = r.current_id.clone();
-                    r.current_id.set_last(new_id);
-                    list::cursor_moved(r, &from);
-                    // Rebuilding the list may reset the view: keep the page's.
-                    (r.scroll_offset_exact, r.scroll_offset) = view;
-                }
+            let hidden = crate::meta::hidden_at(r);
+            let len = level_len(r).saturating_sub(usize::from(hidden.is_some()));
+            if len > 0 {
+                let at = r.current_id.last().unwrap_or(0);
+                let cursor = crate::meta::row_of(r, at).unwrap_or(0).min(len - 1);
+                let row = page_list(r, cursor, len, down);
+                let view = (r.scroll_offset_exact, r.scroll_offset);
+                let from = r.current_id.clone();
+                // Back from the row on screen to its place in the list.
+                let to = row + usize::from(hidden.is_some_and(|hidden| hidden <= row));
+                r.current_id.set_last(to);
+                list::cursor_moved(r, &from);
+                // Rebuilding the list may reset the view: keep the page's.
+                (r.scroll_offset_exact, r.scroll_offset) = view;
             }
             speak_if_unchanged(r, before);
         }
@@ -1320,6 +1336,11 @@ pub(crate) fn page_list(r: &mut AppRenderer, cursor: usize, len: usize, down: bo
     r.scroll_offset = new_first as i32;
     r.scroll_offset_exact = true;
     new_cursor
+}
+
+/// How many rows the list the cursor is in has in the tree.
+fn level_len(r: &AppRenderer) -> usize {
+    get_ffon_at_id(&r.ffon, &r.current_id).map_or(0, <[FfonElement]>::len)
 }
 
 /// The text of the row the cursor is on, to tell afterwards whether a key moved
@@ -1483,6 +1504,7 @@ fn list_end(r: &mut AppRenderer, last: bool) {
             Coordinate::Meta
                 | Coordinate::TimelineView
                 | Coordinate::Manual
+                | Coordinate::ModesManual
                 | Coordinate::ConfirmCloseTab
                 | Coordinate::Confirm
                 | Coordinate::Paste
@@ -1558,11 +1580,11 @@ pub fn handle_a(r: &mut AppRenderer) {
 
 /// Enter scroll mode (S key in General).
 pub fn handle_s(r: &mut AppRenderer) {
-    if !r.coordinate.is_general() && r.coordinate != Coordinate::Manual {
+    if !r.coordinate.is_general() && r.coordinate.base() != Coordinate::Manual {
         return;
     }
     // From the manual it is the manual that scrolls, with nothing to prefetch.
-    r.manual_scroll = r.coordinate == Coordinate::Manual;
+    r.manual_scroll = r.coordinate.base() == Coordinate::Manual;
     if r.manual_scroll {
         r.manual_index = r.list_index;
     } else {
@@ -1593,7 +1615,7 @@ pub fn handle_enter_scroll(r: &mut AppRenderer) {
     // manual itself.
     if r.manual_scroll {
         let line = r.list_index;
-        r.coordinate = Coordinate::Manual;
+        r.coordinate = r.manual_open;
         r.text_scroll_offset = 0;
         r.text_scroll_total_height = 0;
         r.scroll_search_match_count = 0;
@@ -1629,17 +1651,17 @@ pub fn handle_enter_scroll(r: &mut AppRenderer) {
     r.needs_redraw = true;
 }
 
-/// Navigate into the meta hint screen. M is only bound in General mode. Typing there
-/// filters the hints, the way it filters the tab switcher's tabs.
+/// Open the list of the keys there are where the cursor is (Ctrl+M). Typing there filters
+/// them, the way it filters the tab switcher's tabs.
 pub fn handle_meta(r: &mut AppRenderer) {
     if !r.coordinate.is_general()
         && r.coordinate != Coordinate::InElement
         && r.coordinate != Coordinate::VisualList
-        && r.coordinate != Coordinate::Manual
+        && r.coordinate.base() != Coordinate::Manual
     {
         return;
     }
-    if r.coordinate == Coordinate::Manual {
+    if r.coordinate.base() == Coordinate::Manual {
         r.manual_index = r.list_index;
     }
     r.previous_coordinate = r.coordinate;
@@ -1663,9 +1685,39 @@ pub fn handle_manual(r: &mut AppRenderer) {
     r.manual_return = r.coordinate;
     r.previous_coordinate = r.coordinate;
     r.coordinate = Coordinate::Manual;
+    r.manual_open = Coordinate::Manual;
     r.speak_mode_change(None);
     r.list_index = 0;
     list::create_list_current_layer(r);
+    r.needs_redraw = true;
+}
+
+/// Open the modes manual (Ctrl+Shift+M): what every mode is for, a line to a mode, with the
+/// cursor on the one the user is in. From a field, the field is kept aside the way Ctrl+:
+/// keeps it, and refused in a password field like there.
+pub fn handle_modes_manual(r: &mut AppRenderer) {
+    let from = r.coordinate;
+    let row = r.list_index;
+    match from.base() {
+        _ if from == Coordinate::ModesManual => return,
+        Coordinate::General
+        | Coordinate::InElement
+        | Coordinate::VisualList
+        | Coordinate::Manual => r.previous_coordinate = from,
+        Coordinate::Insert if !r.input_is_password => stash_field(r, Vec::new(), Vec::new()),
+        _ => return,
+    }
+    r.modes_manual_return = (from, row);
+    r.coordinate = Coordinate::ModesManual;
+    r.manual_open = Coordinate::ModesManual;
+    r.scroll_offset = 0;
+    list::create_list_current_layer(r);
+    let line = |mode: Coordinate| r.modes_manual.iter().position(|&id| id == mode.id());
+    r.list_index = line(from).or_else(|| line(from.base())).unwrap_or(0);
+    let ctx = r
+        .current_list_item()
+        .map(|it| crate::accesskit_sdl::label_to_speech(&it.label));
+    r.speak_mode_change(ctx);
     r.needs_redraw = true;
 }
 
@@ -1699,7 +1751,7 @@ pub fn handle_tab(r: &mut AppRenderer) {
         // Not Insert: there Tab indents (`handle_tab_insert`), and Ctrl+: is
         // what searches the list from a field (`handle_ctrl_colon_insert`).
         Coordinate::General | Coordinate::Manual | Coordinate::VisualList => {
-            r.search_in_manual = r.coordinate == Coordinate::Manual;
+            r.search_in_manual = r.coordinate.base() == Coordinate::Manual;
             if r.search_in_manual {
                 r.manual_index = r.list_index;
             }
@@ -2541,7 +2593,7 @@ pub fn handle_enter_compose(r: &mut AppRenderer) {
     r.coordinate = rest_coordinate(r);
     r.previous_coordinate = Coordinate::General;
     list::create_list_current_layer(r);
-    r.list_index = r.current_id.last().unwrap_or(0);
+    r.sync_list_index_from_current_id();
     // Bottom-anchor, so the prompt stays in view like every other path that
     // lands on it.
     r.scroll_offset = -1;
@@ -2722,7 +2774,7 @@ fn apply_view_command_on(r: &mut AppRenderer, cmd: &str, element_key: &str, elem
             restore_row_within_level(r, origin.as_ref());
             r.scroll_offset = 0;
             list::create_list_current_layer(r);
-            r.list_index = r.current_id.last().unwrap_or(0);
+            r.sync_list_index_from_current_id();
             speak_view_swap(r);
             r.needs_redraw = true;
             return;
@@ -2746,7 +2798,7 @@ fn land_in_swapped_view(r: &mut AppRenderer) {
         r.scroll_offset = 0;
     }
     list::create_list_current_layer(r);
-    r.list_index = r.current_id.last().unwrap_or(0);
+    r.sync_list_index_from_current_id();
 }
 
 /// Announce a browse-then-session view swap the way every other mode entry is
@@ -2878,7 +2930,7 @@ pub fn handle_enter_command(r: &mut AppRenderer) {
             r.speak_mode_change(None);
             list::create_list_current_layer(r);
             r.error_message = failed;
-            r.list_index = r.current_id.last().unwrap_or(0);
+            r.sync_list_index_from_current_id();
             r.scroll_offset = 0;
             r.needs_redraw = true;
         }
@@ -3059,7 +3111,7 @@ fn insert_returned_element(r: &mut AppRenderer, new_elem: sicompass_sdk::ffon::F
     r.current_command = CommandPhase::None;
     r.coordinate = rest_coordinate(r);
     list::create_list_current_layer(r);
-    r.list_index = r.current_id.last().unwrap_or(0);
+    r.sync_list_index_from_current_id();
     r.scroll_offset = 0;
     // Enter insert mode on the new element
     handle_i(r);
@@ -3122,7 +3174,7 @@ pub fn handle_enter_general(r: &mut AppRenderer) {
                     let idx = r.current_id.last().unwrap_or(0);
                     r.current_id.set_last(idx.min(len.saturating_sub(1)));
                     list::create_list_current_layer(r);
-                    r.list_index = r.current_id.last().unwrap_or(0);
+                    r.sync_list_index_from_current_id();
                     r.needs_redraw = true;
                 }
             }
@@ -3200,7 +3252,7 @@ pub fn handle_enter_general(r: &mut AppRenderer) {
         if r.error_message.is_empty() && !button_error.is_empty() {
             r.error_message = button_error;
         }
-        r.list_index = r.current_id.last().unwrap_or(0);
+        r.sync_list_index_from_current_id();
         if let Some(row) = row {
             row.follow(r);
         }
@@ -3239,7 +3291,7 @@ pub fn handle_enter_general(r: &mut AppRenderer) {
         crate::provider::refresh_current_directory(r);
         snap_to_trailing_input(r);
         list::create_list_current_layer(r);
-        r.list_index = r.current_id.last().unwrap_or(0);
+        r.sync_list_index_from_current_id();
         r.needs_redraw = true;
         return;
     }
@@ -3352,7 +3404,7 @@ pub fn handle_enter_general(r: &mut AppRenderer) {
             let saved_error = r.error_message.clone();
             list::create_list_current_layer(r);
             r.error_message = saved_error;
-            r.list_index = r.current_id.last().unwrap_or(0);
+            r.sync_list_index_from_current_id();
             r.scroll_offset = 0;
             r.needs_redraw = true;
             return;
@@ -3384,7 +3436,7 @@ pub fn handle_enter_search(r: &mut AppRenderer) {
             .current_list_item()
             .and_then(|it| it.id.get(0))
             .unwrap_or(0);
-        r.coordinate = Coordinate::Manual;
+        r.coordinate = r.manual_open;
         r.search_in_manual = false;
         r.search_string.clear();
         r.input_buffer.clear();
@@ -3562,7 +3614,7 @@ fn handle_enter_extended_search(r: &mut AppRenderer) {
             r.cursor_position = 0;
             list::create_list_current_layer(r);
             r.error_message = err.to_owned();
-            r.list_index = r.current_id.last().unwrap_or(0);
+            r.sync_list_index_from_current_id();
             r.scroll_offset = -1;
             r.needs_redraw = true;
             return;
@@ -3580,7 +3632,7 @@ fn handle_enter_extended_search(r: &mut AppRenderer) {
         r.input_buffer.clear();
         r.cursor_position = 0;
         list::create_list_current_layer(r);
-        r.list_index = r.current_id.last().unwrap_or(0);
+        r.sync_list_index_from_current_id();
         r.scroll_offset = -1;
         record_search_exit_navigation(
             r,
@@ -3604,11 +3656,7 @@ fn handle_enter_extended_search(r: &mut AppRenderer) {
     r.input_buffer.clear();
     r.cursor_position = 0;
     list::create_list_current_layer(r);
-    r.list_index = r
-        .current_id
-        .last()
-        .unwrap_or(0)
-        .min(r.active_list_len().saturating_sub(1));
+    r.sync_list_index_from_current_id();
     r.scroll_offset = -1;
     record_search_exit_navigation(
         r,
@@ -4071,7 +4119,7 @@ pub fn handle_enter_insert(r: &mut AppRenderer) {
                 r.previous_coordinate = prev;
                 r.input_buffer.clear();
                 r.cursor_position = 0;
-                r.list_index = r.current_id.last().unwrap_or(0);
+                r.sync_list_index_from_current_id();
                 r.scroll_offset = 0;
                 r.needs_redraw = true;
                 return;
@@ -4189,7 +4237,7 @@ pub fn handle_enter_insert(r: &mut AppRenderer) {
                 r.previous_coordinate = prev;
                 r.input_buffer.clear();
                 r.cursor_position = 0;
-                r.list_index = r.current_id.last().unwrap_or(0);
+                r.sync_list_index_from_current_id();
                 r.scroll_offset = 0;
                 r.needs_redraw = true;
                 return;
@@ -4208,7 +4256,7 @@ pub fn handle_enter_insert(r: &mut AppRenderer) {
         if !saved_error.is_empty() {
             r.error_message = saved_error;
         }
-        r.list_index = r.current_id.last().unwrap_or(0);
+        r.sync_list_index_from_current_id();
         r.scroll_offset = 0;
         return;
     }
@@ -4292,7 +4340,7 @@ pub fn handle_enter_insert(r: &mut AppRenderer) {
         r.cursor_position = 0;
 
         list::create_list_current_layer(r);
-        r.list_index = r.current_id.last().unwrap_or(0);
+        r.sync_list_index_from_current_id();
         r.scroll_offset = 0;
 
         match save_result {
@@ -4346,7 +4394,7 @@ pub fn handle_enter_insert(r: &mut AppRenderer) {
             r.previous_coordinate = Coordinate::General;
             r.input_buffer.clear();
             r.cursor_position = 0;
-            r.list_index = r.current_id.last().unwrap_or(0);
+            r.sync_list_index_from_current_id();
             r.needs_redraw = true;
         } else if !r.error_message.is_empty() {
             r.insert_session = session;
@@ -4392,7 +4440,7 @@ pub fn handle_enter_insert(r: &mut AppRenderer) {
             r.previous_coordinate = Coordinate::General;
             r.input_buffer.clear();
             r.cursor_position = 0;
-            r.list_index = r.current_id.last().unwrap_or(0);
+            r.sync_list_index_from_current_id();
             r.needs_redraw = true;
             return;
         } else if r.error_message.is_empty() {
@@ -4419,7 +4467,7 @@ pub fn handle_enter_insert(r: &mut AppRenderer) {
                 if !saved_error.is_empty() {
                     r.error_message = saved_error;
                 }
-                r.list_index = r.current_id.last().unwrap_or(0);
+                r.sync_list_index_from_current_id();
                 return;
             }
             // No provider handled it: update FFON element key directly.
@@ -4672,7 +4720,7 @@ pub fn handle_enter_insert(r: &mut AppRenderer) {
     if !saved_error.is_empty() {
         r.error_message = saved_error;
     }
-    r.list_index = r.current_id.last().unwrap_or(0);
+    r.sync_list_index_from_current_id();
     if !snapped {
         r.scroll_offset = 0;
     }
@@ -4807,7 +4855,7 @@ fn try_cancel_inserted_placeholder(r: &mut AppRenderer, target_general: Coordina
     r.input_buffer.clear();
     r.cursor_position = 0;
     list::create_list_current_layer(r);
-    r.list_index = r.current_id.last().unwrap_or(0);
+    r.sync_list_index_from_current_id();
     r.scroll_offset = 0;
     r.speak_mode_change(None);
     r.caret.reset(sdl_ticks());
@@ -4925,7 +4973,7 @@ pub fn handle_escape(r: &mut AppRenderer) {
                 r.input_is_password = false;
                 r.cursor_position = 0;
                 list::create_list_current_layer(r);
-                r.list_index = r.current_id.last().unwrap_or(0);
+                r.sync_list_index_from_current_id();
                 r.scroll_offset = 0;
                 r.caret.reset(sdl_ticks());
                 r.needs_redraw = true;
@@ -4953,7 +5001,7 @@ pub fn handle_escape(r: &mut AppRenderer) {
             // restored. Every other arm here rebuilds; this one was the
             // exception.
             list::create_list_current_layer(r);
-            r.list_index = r.current_id.last().unwrap_or(0);
+            r.sync_list_index_from_current_id();
         }
         Coordinate::Command => {
             r.coordinate = r.previous_coordinate;
@@ -4974,7 +5022,7 @@ pub fn handle_escape(r: &mut AppRenderer) {
             r.input_buffer.clear();
             r.cursor_position = 0;
             list::create_list_current_layer(r);
-            r.list_index = r.current_id.last().unwrap_or(0);
+            r.sync_list_index_from_current_id();
             r.scroll_offset = 0;
             r.caret.reset(sdl_ticks());
             r.needs_redraw = true;
@@ -4986,11 +5034,11 @@ pub fn handle_escape(r: &mut AppRenderer) {
             r.search_string.clear();
             r.current_id = r.search_origin_id.clone();
             list::show_current_layer(r);
-            r.list_index = if r.search_in_manual {
-                r.manual_index
+            if r.search_in_manual {
+                r.list_index = r.manual_index;
             } else {
-                r.current_id.last().unwrap_or(0)
-            };
+                r.sync_list_index_from_current_id();
+            }
             r.search_in_manual = false;
             r.scroll_offset = 0;
             r.caret.reset(sdl_ticks());
@@ -5005,34 +5053,40 @@ pub fn handle_escape(r: &mut AppRenderer) {
             r.cursor_position = 0;
             r.current_id = r.search_origin_id.clone();
             list::show_current_layer(r);
-            r.list_index = if r.search_in_manual {
-                r.manual_index
+            if r.search_in_manual {
+                r.list_index = r.manual_index;
             } else {
-                r.current_id.last().unwrap_or(0)
-            };
+                r.sync_list_index_from_current_id();
+            }
             r.search_in_manual = false;
             r.scroll_offset = 0;
             r.needs_redraw = true;
             return;
         }
         Coordinate::Meta | Coordinate::Manual => {
-            r.coordinate = if r.coordinate == Coordinate::Manual {
-                r.manual_return
-            } else {
-                r.previous_coordinate
+            if r.coordinate == Coordinate::ModesManual && r.field_stash.is_some() {
+                // Out of a field, the field as it was.
+                handle_escape_field(r);
+                return;
+            }
+            // And the row, when that is a manual again.
+            let (back, row) = match r.coordinate {
+                Coordinate::Manual => (r.manual_return, 0),
+                Coordinate::ModesManual => r.modes_manual_return,
+                _ => (r.previous_coordinate, r.manual_index),
             };
+            r.coordinate = back;
+            if back.base() == Coordinate::Manual {
+                r.manual_open = back;
+            }
             // Meta's filter query.
             r.input_buffer.clear();
             r.cursor_position = 0;
             r.speak_mode_change(None);
             list::create_list_current_layer(r);
-            r.list_index = if r.coordinate == Coordinate::Manual {
-                r.manual_index
+            if back.base() == Coordinate::Manual {
+                r.list_index = row;
             } else {
-                r.current_id.last().unwrap_or(0)
-            };
-            if r.coordinate == Coordinate::VisualList {
-                // A search can have narrowed it.
                 r.sync_list_index_from_current_id();
             }
             r.scroll_offset = 0;
@@ -5048,7 +5102,7 @@ pub fn handle_escape(r: &mut AppRenderer) {
             r.cursor_position = 0;
             r.speak_mode_change(None);
             list::create_list_current_layer(r);
-            r.list_index = r.current_id.last().unwrap_or(0);
+            r.sync_list_index_from_current_id();
             r.scroll_offset = 0;
             r.caret.reset(sdl_ticks());
             r.needs_redraw = true;
@@ -5068,7 +5122,7 @@ pub fn handle_escape(r: &mut AppRenderer) {
             r.coordinate = r.previous_coordinate;
             r.speak_mode_change(None);
             list::create_list_current_layer(r);
-            r.list_index = r.current_id.last().unwrap_or(0);
+            r.sync_list_index_from_current_id();
             r.scroll_offset = 0;
             r.caret.reset(sdl_ticks());
             r.needs_redraw = true;
@@ -5118,7 +5172,7 @@ pub fn handle_escape(r: &mut AppRenderer) {
             // Back to the plain current-layer list — total_list still holds the
             // recursively-flattened scroll list otherwise.
             list::take_level_back(r);
-            if r.coordinate == Coordinate::Manual {
+            if r.coordinate.base() == Coordinate::Manual {
                 r.list_index = r.manual_index;
             }
         }
@@ -5144,7 +5198,7 @@ pub fn handle_escape(r: &mut AppRenderer) {
                 r.pending_file_browser_open = false;
                 r.speak_mode_change(None);
                 list::create_list_current_layer(r);
-                r.list_index = r.current_id.last().unwrap_or(0);
+                r.sync_list_index_from_current_id();
                 r.scroll_offset = 0;
                 r.caret.reset(sdl_ticks());
                 r.needs_redraw = true;
@@ -5198,10 +5252,6 @@ pub fn handle_input(r: &mut AppRenderer, text: &str) {
     // Same idea for the tab switcher: the `t` that opened the palette also fires
     // a text event once text input is enabled — don't seed the filter with it.
     if r.coordinate == Coordinate::TabSwitcher && r.input_buffer.is_empty() && text == "t" {
-        return;
-    }
-    // And for meta mode, opened with `m`.
-    if r.coordinate == Coordinate::Meta && r.input_buffer.is_empty() && text == "m" {
         return;
     }
 
@@ -5456,7 +5506,7 @@ pub fn handle_delete(r: &mut AppRenderer, history: crate::app_state::History) {
 /// The generic FFON delete has no veto — `Task::Delete` removes the row and
 /// there is nothing a provider can say about it. That is fine for a compose
 /// body, where every row is the user's own text, and wrong for a tree that
-/// renders rows the user must not remove (a metadata header, a computed
+/// renders rows the user must not remove (the meta of the list, a computed
 /// summary). So the provider is asked first, through the same `delete_item`
 /// channel the file browser already uses, and `false` cancels the delete with
 /// whatever error the provider set.
@@ -5512,6 +5562,7 @@ pub fn handle_file_delete(r: &mut AppRenderer) {
                 .push(FfonElement::Str(I_PLACEHOLDER.to_owned()));
             r.current_id.set_last(0);
         }
+        crate::provider::seed_insert_placeholder_here(r);
         // Clamp current_id to valid range after deletion + refresh
         let new_len = sicompass_sdk::ffon::get_ffon_at_id(&r.ffon, &r.current_id)
             .map(|a| a.len())
@@ -5545,15 +5596,14 @@ pub fn handle_delete_body_element(r: &mut AppRenderer) {
     // Compose body needs the typed I_PLACEHOLDER ("i <input></input>") so the user
     // sees "i" (inviting insertion) rather than "-i " (a plain input field).
     {
-        let is_bare = sicompass_sdk::ffon::get_ffon_at_id(&r.ffon, &r.previous_id)
-            .map(|arr| {
-                arr.len() == 1 && matches!(&arr[0], FfonElement::Str(s) if s == "<input></input>")
-            })
-            .unwrap_or(false);
-        if is_bare
+        let bare = sicompass_sdk::ffon::get_ffon_at_id(&r.ffon, &r.previous_id).and_then(|arr| {
+            crate::meta::only_row(arr)
+                .filter(|&at| matches!(&arr[at], FfonElement::Str(s) if s == "<input></input>"))
+        });
+        if let Some(at) = bare
             && let Some(arr) = crate::state::navigate_to_slice_pub(&mut r.ffon, &r.previous_id)
         {
-            arr[0] = FfonElement::Str(I_PLACEHOLDER.to_owned());
+            arr[at] = FfonElement::Str(I_PLACEHOLDER.to_owned());
         }
     }
 
@@ -5576,7 +5626,7 @@ pub fn handle_delete_body_element(r: &mut AppRenderer) {
         r.current_id.set_last(new_len - 1);
     }
     list::create_list_current_layer(r);
-    r.list_index = r.current_id.last().unwrap_or(0);
+    r.sync_list_index_from_current_id();
     r.needs_redraw = true;
 }
 
@@ -5653,7 +5703,7 @@ pub fn invoke_provider_delete(r: &mut AppRenderer) {
     if new_len > 0 && cur >= new_len {
         r.current_id.set_last(new_len - 1);
     }
-    r.list_index = r.current_id.last().unwrap_or(0);
+    r.sync_list_index_from_current_id();
     r.needs_redraw = true;
 }
 
@@ -5737,7 +5787,7 @@ pub fn handle_file_cut(r: &mut AppRenderer) {
     crate::buffers::record_file(r, &name, &format!("{current_path}/{name}"), &file, true);
 
     crate::state::update_state(r, Task::Delete, History::None);
-    r.list_index = r.current_id.last().unwrap_or(0);
+    r.sync_list_index_from_current_id();
     r.needs_redraw = true;
 }
 
@@ -5796,7 +5846,6 @@ pub fn handle_file_paste(r: &mut AppRenderer) {
             };
             if tags::strip_display(key) == dest_name {
                 r.current_id.set_last(i);
-                r.list_index = i;
                 let dest_elem = elem.clone();
                 // prev_element = source path (for redo), new_element = dest element (for undo delete)
                 let mut record_id = paste_id.clone();
@@ -5812,6 +5861,7 @@ pub fn handle_file_paste(r: &mut AppRenderer) {
             }
         }
     }
+    r.sync_list_index_from_current_id();
     r.needs_redraw = true;
 }
 
@@ -6777,7 +6827,9 @@ pub fn handle_home(r: &mut AppRenderer) {
                     }
                 }
             } else {
-                r.current_id.set_last(0);
+                let len = level_len(r);
+                let top = crate::meta::shown_place(r, 0, len, true).unwrap_or(0);
+                r.current_id.set_last(top);
             }
             r.last_keypress_time = now;
             list::cursor_moved(r, &from);
@@ -6828,7 +6880,8 @@ pub fn handle_end(r: &mut AppRenderer) {
             if let Some(slice) = sicompass_sdk::ffon::get_ffon_at_id(&r.ffon, &r.current_id) {
                 let max_id = slice.len().saturating_sub(1);
                 let from = r.current_id.clone();
-                r.current_id.set_last(max_id);
+                let end = crate::meta::shown_place(r, max_id, max_id + 1, false);
+                r.current_id.set_last(end.unwrap_or(max_id));
                 list::cursor_moved(r, &from);
                 r.scroll_offset = -1;
             }
@@ -7353,7 +7406,7 @@ fn copy_focused_line(r: &mut AppRenderer) {
     if !text.is_empty() {
         sdl_set_clipboard(&text);
         // In a search the row can be a password, shown as asterisks.
-        let password = r.coordinate != Coordinate::Manual
+        let password = r.coordinate.base() != Coordinate::Manual
             && focused_element_raw(r).is_some_and(|raw| tags::has_password(&raw));
         if !password {
             crate::buffers::record_text(r, &text, false);
@@ -7649,7 +7702,7 @@ fn insert_editor_dir_placeholder(r: &mut AppRenderer, insert_idx: usize) {
     });
     r.placeholder_insert_mode = true;
     list::create_list_current_layer(r);
-    r.list_index = insert_idx;
+    r.sync_list_index_from_current_id();
     r.scroll_offset = 0;
     r.previous_coordinate = r.coordinate;
     r.coordinate = Coordinate::Insert;
@@ -7729,7 +7782,7 @@ fn insert_editor_file_line(r: &mut AppRenderer, after: bool) {
         return_id,
     });
     list::create_list_current_layer(r);
-    r.list_index = insert_ffon_idx;
+    r.sync_list_index_from_current_id();
     r.scroll_offset = 0;
     r.previous_coordinate = r.coordinate;
     r.coordinate = Coordinate::Insert;
@@ -7743,7 +7796,7 @@ fn insert_editor_file_line(r: &mut AppRenderer, after: bool) {
 /// Ctrl+X — cut selected text (insert modes) or cut FFON element (general mode).
 pub fn handle_ctrl_x(r: &mut AppRenderer) {
     // The manual is read-only: there is nothing to cut, so it copies the line.
-    if r.coordinate == Coordinate::Manual {
+    if r.coordinate.base() == Coordinate::Manual {
         copy_focused_line(r);
         return;
     }
@@ -7903,7 +7956,7 @@ pub(crate) fn put_row_on_clipboard(r: &mut AppRenderer, raw: &str) {
 /// element's display text to the system clipboard (all providers). Also preserves
 /// the filebrowser file-copy and compose/structural internal-clipboard behaviors.
 pub fn handle_ctrl_c(r: &mut AppRenderer) {
-    if r.coordinate == Coordinate::Manual {
+    if r.coordinate.base() == Coordinate::Manual {
         copy_focused_line(r);
         return;
     }
@@ -8094,7 +8147,7 @@ fn close_buffers(r: &mut AppRenderer) {
     r.input_buffer.clear();
     r.cursor_position = 0;
     list::create_list_current_layer(r);
-    r.list_index = r.current_id.last().unwrap_or(0);
+    r.sync_list_index_from_current_id();
     r.scroll_offset = 0;
     r.caret.reset(sdl_ticks());
     r.needs_redraw = true;
@@ -8387,7 +8440,7 @@ pub fn handle_ctrl_f(r: &mut AppRenderer) {
         _ => {
             // From SimpleSearch: preserve previous_coordinate and search_origin_id (don't overwrite)
             if r.coordinate != Coordinate::SimpleSearch {
-                r.search_in_manual = r.coordinate == Coordinate::Manual;
+                r.search_in_manual = r.coordinate.base() == Coordinate::Manual;
                 if r.search_in_manual {
                     r.manual_index = r.list_index;
                 }
@@ -8788,7 +8841,7 @@ fn insert_placeholder_typed(r: &mut AppRenderer, insert_idx: usize) {
     });
     r.placeholder_insert_mode = true;
     list::create_list_current_layer(r);
-    r.list_index = insert_idx;
+    r.sync_list_index_from_current_id();
     r.scroll_offset = 0;
     handle_i(r);
 }
@@ -8853,7 +8906,7 @@ fn insert_general_placeholder(r: &mut AppRenderer, insert_idx: usize) {
         }
         r.current_id.set_last(insert_idx);
         list::create_list_current_layer(r);
-        r.list_index = insert_idx;
+        r.sync_list_index_from_current_id();
         r.scroll_offset = 0;
         r.needs_redraw = true;
         return;
@@ -8893,7 +8946,7 @@ fn insert_general_placeholder(r: &mut AppRenderer, insert_idx: usize) {
     });
     r.placeholder_insert_mode = true;
     list::create_list_current_layer(r);
-    r.list_index = insert_idx;
+    r.sync_list_index_from_current_id();
     r.scroll_offset = 0;
     handle_i(r);
 }
@@ -9104,11 +9157,7 @@ pub fn handle_search_right(r: &mut AppRenderer) {
                 r.search_origin_id = r.current_id.clone();
                 crate::live_search::prepare(r);
                 list::create_list_extended_search(r);
-                r.list_index = r
-                    .current_id
-                    .last()
-                    .unwrap_or(0)
-                    .min(r.active_list_len().saturating_sub(1));
+                r.list_index = list::row_of_cursor(r).unwrap_or(0);
                 r.scroll_offset = r.list_index as i32;
                 r.needs_redraw = true;
             }
@@ -9151,11 +9200,7 @@ fn descend_in_simple_search(r: &mut AppRenderer) -> bool {
     );
     r.search_origin_id = r.current_id.clone();
     list::create_list_current_layer(r);
-    r.list_index = r
-        .current_id
-        .last()
-        .unwrap_or(0)
-        .min(r.active_list_len().saturating_sub(1));
+    r.sync_list_index_from_current_id();
     r.scroll_offset = r.list_index as i32;
     if choosing {
         speak_back_arrow(r);
@@ -9885,7 +9930,7 @@ fn cancel_confirm_close_tab(r: &mut AppRenderer) {
         }
     } else {
         list::create_list_current_layer(r);
-        r.list_index = r.current_id.last().unwrap_or(0);
+        r.sync_list_index_from_current_id();
     }
     r.scroll_offset = 0;
     r.caret.reset(sdl_ticks());
@@ -9955,7 +10000,7 @@ fn remove_tab(r: &mut AppRenderer, idx: usize) {
         let nf = std::mem::take(&mut r.tabs[a].ffon);
         r.attach_content(np, nf);
         r.current_id = r.tabs[a].current_id.clone();
-        r.list_index = r.current_id.last().unwrap_or(0);
+        r.sync_list_index_from_current_id();
         r.restore_shared_path();
         // The neighbour comes back in its own mode. When the tab switcher stays
         // open over it, that mode becomes what the switcher returns to.
@@ -10153,7 +10198,7 @@ fn confirm_tab_switcher(r: &mut AppRenderer) {
         }
         _ => {
             list::create_list_current_layer(r);
-            r.list_index = r.current_id.last().unwrap_or(0);
+            r.sync_list_index_from_current_id();
             r.needs_redraw = true;
         }
     }

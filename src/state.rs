@@ -178,13 +178,16 @@ pub fn update_ids(r: &mut AppRenderer, is_key: bool, task: Task, history: Histor
 
     match task {
         Task::ArrowUp => {
-            if current_idx > 0 {
-                r.current_id.set_last(current_idx - 1);
+            if let Some(to) = current_idx
+                .checked_sub(1)
+                .and_then(|to| crate::meta::shown_place(r, to, max_id + 1, false))
+            {
+                r.current_id.set_last(to);
             }
         }
         Task::ArrowDown => {
-            if current_idx < max_id {
-                r.current_id.set_last(current_idx + 1);
+            if let Some(to) = crate::meta::shown_place(r, current_idx + 1, max_id + 1, true) {
+                r.current_id.set_last(to);
             }
         }
         Task::ArrowLeft => {
@@ -412,11 +415,11 @@ pub fn update_ffon(r: &mut AppRenderer, line: &str, is_key: bool, task: Task, hi
         // provider that declared `supports_structural_edit`).
         remove_at(&mut r.ffon, &prev_id, prev_idx);
         let new_len = get_parent_len(&r.ffon, &prev_id);
-        if new_len == 0 {
-            // Insert placeholder
+        if navigate_to_slice(&r.ffon, &prev_id).is_none_or(crate::meta::holds_nothing) {
+            // Insert placeholder, under the meta if there is one
             let placeholder = FfonElement::new_str("<input></input>");
-            insert_at(&mut r.ffon, &prev_id, 0, placeholder);
-            r.current_id.set_last(0);
+            insert_at(&mut r.ffon, &prev_id, new_len, placeholder);
+            r.current_id.set_last(new_len);
         } else {
             // Hold the index rather than stepping back: the row that followed
             // the deleted one has moved up into it, and that is what the user
@@ -615,7 +618,7 @@ pub fn walk_back(r: &mut AppRenderer) {
     r.in_history_action = false;
 
     list::create_list_current_layer(r);
-    r.list_index = r.current_id.last().unwrap_or(0);
+    r.sync_list_index_from_current_id();
     r.scroll_offset = 0;
 }
 
@@ -704,7 +707,7 @@ pub fn walk_forward(r: &mut AppRenderer) {
     r.in_history_action = false;
 
     list::create_list_current_layer(r);
-    r.list_index = r.current_id.last().unwrap_or(0);
+    r.sync_list_index_from_current_id();
     r.scroll_offset = 0;
 }
 
@@ -1131,11 +1134,16 @@ fn apply_fs_op_redo(
             remove_at(&mut r.ffon, id, idx);
             r.current_id = id.clone();
             let parent_len = get_parent_len(&r.ffon, id);
-            if parent_len == 0 {
+            if navigate_to_slice(&r.ffon, id).is_none_or(crate::meta::holds_nothing) {
                 // Emptied the directory — seed a placeholder so the user can
                 // still type to create, mirroring the Create-undo arm.
-                insert_at(&mut r.ffon, id, 0, FfonElement::new_str("<input></input>"));
-                r.current_id.set_last(0);
+                insert_at(
+                    &mut r.ffon,
+                    id,
+                    parent_len,
+                    FfonElement::new_str("<input></input>"),
+                );
+                r.current_id.set_last(parent_len);
             } else if idx >= parent_len {
                 r.current_id.set_last(parent_len - 1);
             }
@@ -1265,6 +1273,7 @@ fn refill_levels_to_cursor(r: &mut AppRenderer) {
             if entered.children.is_empty() {
                 break;
             }
+            crate::provider::seed_insert_placeholder(&mut entered.children);
         }
         // By name where a row has it, since rows may have moved. Of several with that
         // name, the one nearest to where it was.
@@ -1674,7 +1683,8 @@ fn text_chunk_is_compose_insertion(r: &AppRenderer, id: &IdArray, before: &FfonE
 }
 
 /// Before re-inserting a real element into a body that currently holds only `I_PLACEHOLDER`,
-/// clear the placeholder so the re-inserted element is the sole child.
+/// clear the placeholder so the re-inserted element is the sole child (next to the meta, in
+/// a list that has one).
 ///
 /// Must be called BEFORE `insert_element_at_id` so the placeholder does not end up
 /// sitting alongside the restored element after a redo or undo-of-delete.
@@ -1682,21 +1692,21 @@ fn clear_sole_i_placeholder_if_body_element(
     r: &mut AppRenderer,
     id: &sicompass_sdk::ffon::IdArray,
 ) {
-    if id.depth() < 3 {
+    let has_meta = sicompass_sdk::ffon::get_ffon_at_id(&r.ffon, id)
+        .is_some_and(|arr| crate::meta::place(arr).is_some());
+    if id.depth() < if has_meta { 2 } else { 3 } {
         return;
     }
-    let is_sole = sicompass_sdk::ffon::get_ffon_at_id(&r.ffon, id)
-        .map(|arr| {
-            arr.len() == 1
-                && matches!(&arr[0], sicompass_sdk::ffon::FfonElement::Str(s)
+    let sole = sicompass_sdk::ffon::get_ffon_at_id(&r.ffon, id).and_then(|arr| {
+        crate::meta::only_row(arr).filter(|&at| {
+            matches!(&arr[at], sicompass_sdk::ffon::FfonElement::Str(s)
                    if s == sicompass_sdk::placeholders::I_PLACEHOLDER)
         })
-        .unwrap_or(false);
-    if !is_sole {
-        return;
-    }
-    if let Some(arr) = navigate_to_slice_pub(&mut r.ffon, id) {
-        arr.clear();
+    });
+    if let Some(at) = sole
+        && let Some(arr) = navigate_to_slice_pub(&mut r.ffon, id)
+    {
+        arr.remove(at);
     }
 }
 
@@ -1719,14 +1729,15 @@ fn upgrade_body_bare_placeholder(r: &mut AppRenderer, id: &sicompass_sdk::ffon::
     if id.depth() < min_depth {
         return;
     }
-    let is_bare = sicompass_sdk::ffon::get_ffon_at_id(&r.ffon, id)
-        .map(|arr| arr.len() == 1 && matches!(&arr[0], sicompass_sdk::ffon::FfonElement::Str(s) if s == "<input></input>"))
-        .unwrap_or(false);
-    if !is_bare {
-        return;
-    }
-    if let Some(arr) = navigate_to_slice_pub(&mut r.ffon, id) {
-        arr[0] = sicompass_sdk::ffon::FfonElement::Str(
+    let bare = sicompass_sdk::ffon::get_ffon_at_id(&r.ffon, id).and_then(|arr| {
+        crate::meta::only_row(arr).filter(|&at| {
+            matches!(&arr[at], sicompass_sdk::ffon::FfonElement::Str(s) if s == "<input></input>")
+        })
+    });
+    if let Some(at) = bare
+        && let Some(arr) = navigate_to_slice_pub(&mut r.ffon, id)
+    {
+        arr[at] = sicompass_sdk::ffon::FfonElement::Str(
             sicompass_sdk::placeholders::I_PLACEHOLDER.to_owned(),
         );
     }

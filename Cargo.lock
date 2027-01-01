@@ -2415,7 +2415,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 [[package]]
 name = "sicompass-sdk"
 version = "0.9.21"
-source = "git+https://github.com/friendlyflow/sicompass-plugin-sdk?rev=463a72d04363e868af4dce0c3b946fefbf957827#463a72d04363e868af4dce0c3b946fefbf957827"
+source = "git+https://github.com/friendlyflow/sicompass-plugin-sdk?rev=6c47e4a01dd6ee25121af2f8aac65f24ee203235#6c47e4a01dd6ee25121af2f8aac65f24ee203235"
 dependencies = [
  "async-trait",
  "fluent",

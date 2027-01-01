@@ -76,6 +76,15 @@ pub trait HostHooks: Send {
     /// Remember that the window was maximised or restored.
     fn write_maximized(&self, _maximized: bool) {}
 
+    /// Whether the meta rows were shown when the program last ran ([`crate::meta`]). Read
+    /// once at startup.
+    fn read_meta_shown(&self) -> bool {
+        false
+    }
+
+    /// Remember that `m` showed or hid the meta rows.
+    fn write_meta_shown(&self, _shown: bool) {}
+
     /// The current interface scale, re-read after a settings change.
     fn read_font_scale(&self) -> f32 {
         DEFAULT_FONT_SCALE

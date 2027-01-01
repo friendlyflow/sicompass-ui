@@ -45,12 +45,22 @@ pub(crate) fn row_id(raw: &str) -> Option<String> {
     sicompass_sdk::tags::extract_id(prefix)
 }
 
+/// What tells a row apart from another that says the same: its id, or that it is the meta of
+/// its list, which has none.
+fn row_identity(raw: &str) -> Option<String> {
+    if sicompass_sdk::tags::has_meta(raw) {
+        return Some(raw.to_owned());
+    }
+    row_id(raw)
+}
+
 /// A row the cursor goes into, as a provider is told of it by [`push_row`].
 #[derive(Clone, Debug)]
 pub(crate) struct RowSegment {
     /// What the row says (`handlers::nav_segment`), which is what a provider goes by.
     text: String,
-    /// The row itself, where it has an id and another row on its level says the same.
+    /// The row itself, where it has an id or is a meta and another row on its level says
+    /// the same.
     raw: Option<String>,
 }
 
@@ -81,7 +91,7 @@ impl LevelTexts {
         let text = crate::handlers::nav_segment(key, self.use_input_name);
         let shared = self.counts.get(&text).is_some_and(|n| *n > 1);
         RowSegment {
-            raw: (shared && row_id(key).is_some()).then(|| key.to_owned()),
+            raw: (shared && row_identity(key).is_some()).then(|| key.to_owned()),
             text,
         }
     }
@@ -101,10 +111,12 @@ pub(crate) fn push_row(renderer: &mut AppRenderer, row: &RowSegment) {
         p.push_path(&row.text);
         return;
     };
-    let want = row_id(raw);
+    let want = row_identity(raw);
     let start = p.current_path().to_owned();
     p.push_path(&row.text);
-    let opened = p.fetch_subtree_parent_key().and_then(|key| row_id(&key));
+    let opened = p
+        .fetch_subtree_parent_key()
+        .and_then(|key| row_identity(&key));
     if opened.is_none() || opened == want {
         return;
     }
@@ -112,7 +124,10 @@ pub(crate) fn push_row(renderer: &mut AppRenderer, row: &RowSegment) {
         p.pop_path();
     }
     p.push_path(raw);
-    if p.fetch_subtree_parent_key().and_then(|key| row_id(&key)) != want {
+    if p.fetch_subtree_parent_key()
+        .and_then(|key| row_identity(&key))
+        != want
+    {
         if p.current_path() != start {
             p.pop_path();
         }
@@ -256,11 +271,25 @@ pub fn refresh_all_provider_root_keys(renderer: &mut AppRenderer) {
 /// and it is offered even where the provider refuses creates (the terminal's
 /// read-only folder tree), because being able to *stand* in an empty directory
 /// is what makes it usable as a working directory.
-fn seed_insert_placeholder(children: &mut Vec<sicompass_sdk::ffon::FfonElement>) {
-    if children.is_empty() {
+///
+/// A level with nothing in it but its meta is as empty: the row goes under the meta,
+/// whether that is on screen or not, so `m` never moves what is in the tree.
+pub(crate) fn seed_insert_placeholder(children: &mut Vec<sicompass_sdk::ffon::FfonElement>) {
+    if crate::meta::holds_nothing(children) {
         children.push(sicompass_sdk::ffon::FfonElement::Str(
             sicompass_sdk::placeholders::I_PLACEHOLDER.to_owned(),
         ));
+    }
+}
+
+/// [`seed_insert_placeholder`] for the level the cursor is in.
+pub(crate) fn seed_insert_placeholder_here(renderer: &mut AppRenderer) {
+    if renderer.current_id.depth() < 2 {
+        return;
+    }
+    let id = renderer.current_id.clone();
+    if let Some(rows) = get_ffon_at_id_mut(&mut renderer.ffon, &id) {
+        seed_insert_placeholder(rows);
     }
 }
 
@@ -741,11 +770,7 @@ pub fn refresh_visible_path(renderer: &mut AppRenderer) {
             renderer.error_message = err;
         }
         // Empty container → seed the `i` insert placeholder, matching navigate-right.
-        if children.is_empty() {
-            children.push(FfonElement::Str(
-                sicompass_sdk::placeholders::I_PLACEHOLDER.to_owned(),
-            ));
-        }
+        seed_insert_placeholder(&mut children);
         if let Some(kids) = preserved
             && let Some(at) = marks[k - 2].find(&children)
             && let Some(obj) = children[at].as_obj_mut()

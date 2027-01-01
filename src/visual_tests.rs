@@ -578,7 +578,7 @@ fn the_search_narrows_the_list_and_hides_no_check() {
     assert_eq!(crate::visual::spoken_count(&r).unwrap(), "2 checked");
 
     // Meta mode comes back to the same rows.
-    plain(&mut r, Keycode::M);
+    ctrl(&mut r, Keycode::M);
     assert!(r.total_list.iter().any(|i| i.label.contains("Toggle")));
     plain(&mut r, Keycode::Escape);
     assert_eq!(shown(&r), ["-ic a.jpg", "-icc c.jpg"]);

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `m` in general mode shows or hides the meta of every list: the row a program marks with `<meta>` (plugin protocol 1.11) for what belongs to the whole list, such as its hash, its sync or a page size. It is hidden at first, and the choice is remembered through `HostHooks::read_meta_shown` and `write_meta_shown`. Pressed inside the meta it goes back to the top of the list, and where a list has none it says so.
+- Meta mode, the list of keys, moved from `m` to Ctrl+M.
+- Ctrl+Shift+M opens the modes manual, one line for each mode, on the mode you were in. It works while you type too. An embedder names the modes it has in `AppRenderer::modes_manual`.
+- A list that holds only its meta shows the `i` row, like an empty list.
 - Trash mode, for a program that shows the system trash (the file browser, with plugin protocol 1.10). `r` reverts the row the cursor is on, or all checked rows, Delete asks before it deletes for good, and Escape goes back to the folder and the row it was opened from. Keys that would change a file say why they do nothing there.
 - What a program says about work it did in the background, together with a refresh of its list, stays in the header. The refresh cleared it at once.
 - The question before a tab closes counts its own rows in the header, `list: 1/2`.

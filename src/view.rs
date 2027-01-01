@@ -2097,7 +2097,7 @@ fn update_view(app: &mut AppState) {
     // The beginner's manual is a list of its own, with no parent, and so is a
     // single page (`AppRenderer::single_page`).
     let parent_info: ParentInfo = if app.renderer.current_id.depth() > app.renderer.top_depth()
-        && app.renderer.coordinate != Coordinate::Manual
+        && app.renderer.coordinate.base() != Coordinate::Manual
     {
         let mut parent_id = app.renderer.current_id.clone();
         parent_id.pop();

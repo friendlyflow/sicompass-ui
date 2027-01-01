@@ -674,7 +674,7 @@ fn drop_visual(timeline: &mut Timeline, visual: u64) {
 /// Read the folder a job changed again, once the tab shows its program and nothing is
 /// being typed.
 fn refresh_stale(r: &mut AppRenderer) {
-    if crate::view::is_insert_mode(r.coordinate) || r.coordinate == Coordinate::Manual {
+    if crate::view::is_insert_mode(r.coordinate) || r.coordinate.base() == Coordinate::Manual {
         return;
     }
     let shows = |r: &AppRenderer, s: &Stale| {

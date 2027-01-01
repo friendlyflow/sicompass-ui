@@ -3,7 +3,7 @@
 //! Each [`Shortcut`] row carries:
 //! - which key (+ optional alias, ctrl flag, shift flag) triggers the action,
 //! - which [`Coordinate`] modes the shortcut is active in,
-//! - a display label (empty → dispatch-only, not shown in the M hint screen),
+//! - a display label (empty → dispatch-only, not shown in the Ctrl+M hint screen),
 //! - an `is_available` predicate that must also pass, and
 //! - the handler function to call.
 //!
@@ -182,7 +182,7 @@ pub struct Shortcut {
     pub shift: bool,
     /// Modes in which this shortcut is active.
     pub modes: &'static [Coordinate],
-    /// Display label for the M hint screen. Empty string → dispatch-only.
+    /// Display label for the Ctrl+M hint screen. Empty string → dispatch-only.
     pub label: &'static str,
     /// Extra availability predicate (mode + ctrl + shift + modes already checked).
     pub is_available: fn(&AppRenderer) -> bool,
@@ -227,6 +227,15 @@ fn can_open_visual(r: &AppRenderer) -> bool {
 /// all of them, so nothing opens over it.
 fn not_editing_together(r: &AppRenderer) -> bool {
     !crate::visual::editing(r)
+}
+
+/// Ctrl+Shift+M, and its hint when the list of keys is open over the mode it is for.
+fn can_open_modes_manual(r: &AppRenderer) -> bool {
+    let mode = match r.coordinate {
+        Coordinate::Meta => r.previous_coordinate,
+        mode => mode,
+    };
+    mode != Coordinate::ModesManual && !r.input_is_password && not_editing_together(r)
 }
 
 fn can_open_buffers(r: &AppRenderer) -> bool {
@@ -298,12 +307,12 @@ fn at_root(r: &AppRenderer) -> bool {
 /// True when the focused element is an Obj with children (can navigate into with Right).
 /// The list keys work in the manual wherever it was opened from.
 fn not_at_root_or_manual(r: &AppRenderer) -> bool {
-    r.coordinate == Coordinate::Manual || not_at_root(r)
+    r.coordinate.base() == Coordinate::Manual || not_at_root(r)
 }
 
 /// S scrolls the list you are in, and the manual wherever you opened it.
 fn avail_scroll(r: &AppRenderer) -> bool {
-    r.coordinate == Coordinate::Manual || not_at_root(r)
+    r.coordinate.base() == Coordinate::Manual || not_at_root(r)
 }
 
 fn focused_has_children(r: &AppRenderer) -> bool {
@@ -2495,13 +2504,44 @@ pub static SHORTCUTS: &[Shortcut] = &[
         is_available: avail_scroll,
         handle: handlers::handle_s,
     },
-    // ---- M (enter meta/hint screen) --------------------------------------
-    // General mode only — including when the active provider is an editor
-    // (after Escape from Insert).
+    // ---- M (show or hide the meta of a list) -----------------------------
+    // General mode only. Two rows, because the hint says which of the two it does,
+    // and a nameless one that says there is no meta here.
     Shortcut {
         key: Keycode::M,
         key2: None,
         ctrl: false,
+        shift: false,
+        modes: &[Coordinate::General],
+        label: "M      Show meta",
+        is_available: crate::meta::can_show,
+        handle: crate::meta::toggle,
+    },
+    Shortcut {
+        key: Keycode::M,
+        key2: None,
+        ctrl: false,
+        shift: false,
+        modes: &[Coordinate::General],
+        label: "M      Hide meta",
+        is_available: crate::meta::can_hide,
+        handle: crate::meta::toggle,
+    },
+    Shortcut {
+        key: Keycode::M,
+        key2: None,
+        ctrl: false,
+        shift: false,
+        modes: &[Coordinate::General],
+        label: "",
+        is_available: always,
+        handle: crate::meta::toggle,
+    },
+    // ---- Ctrl+M (meta mode, the keys there are here) ----------------------
+    Shortcut {
+        key: Keycode::M,
+        key2: None,
+        ctrl: true,
         shift: false,
         modes: &[
             Coordinate::General,
@@ -2509,9 +2549,26 @@ pub static SHORTCUTS: &[Shortcut] = &[
             Coordinate::VisualList,
             Coordinate::Manual,
         ],
-        label: "M      Meta",
+        label: "Ctrl+M Meta mode",
         is_available: always,
         handle: handlers::handle_meta,
+    },
+    // ---- Ctrl+Shift+M (what every mode is for) ----------------------------
+    Shortcut {
+        key: Keycode::M,
+        key2: None,
+        ctrl: true,
+        shift: true,
+        modes: &[
+            Coordinate::General,
+            Coordinate::Insert,
+            Coordinate::InElement,
+            Coordinate::VisualList,
+            Coordinate::Manual,
+        ],
+        label: "Ctrl+Shift+M Modes manual",
+        is_available: can_open_modes_manual,
+        handle: handlers::handle_modes_manual,
     },
     // ---- Z (per-tab Timeline inspection view) ----------------------------
     // General mode only. Ctrl+Z / Ctrl+Shift+Z (undo/redo) are bound below.
@@ -3673,7 +3730,7 @@ pub fn register_translations() {
 pub fn hints_for(r: &AppRenderer) -> Vec<String> {
     register_translations();
 
-    // When showing the Meta screen, hints are derived from the coordinate we
+    // When showing meta mode, hints are derived from the coordinate we
     // came from (previous_coordinate), not from Coordinate::Meta itself.
     let coord = if r.coordinate == Coordinate::Meta {
         r.previous_coordinate
@@ -4071,7 +4128,7 @@ mod tests {
         }
     }
 
-    /// In the manual, m shows the keys that work there and Escape comes back to the same
+    /// In the manual, Ctrl+M shows the keys that work there and Escape comes back to the same
     /// line, and s reads the manual as one page with Escape coming back the same way.
     #[test]
     fn meta_and_scroll_work_inside_the_manual() {
@@ -4082,8 +4139,8 @@ mod tests {
         }
         assert_eq!(r.list_index, 3);
 
-        dispatch_key(&mut r, Some(Keycode::M), no_mod());
-        assert_eq!(r.coordinate, Coordinate::Meta, "m opens the hints");
+        dispatch_key(&mut r, Some(Keycode::M), ctrl());
+        assert_eq!(r.coordinate, Coordinate::Meta, "Ctrl+M opens the hints");
         dispatch_key(&mut r, Some(Keycode::Escape), no_mod());
         assert_eq!(r.coordinate, Coordinate::Manual);
         assert_eq!(r.list_index, 3, "back on the same line");
@@ -4108,21 +4165,22 @@ mod tests {
     }
 
     /// Typing in meta mode filters the hints, like the tab switcher: no f or Ctrl+F
-    /// first, the `m` that opened it is not typed, Backspace widens the filter again,
-    /// a word no hint holds shows nothing, and Escape leaves with the filter gone.
+    /// first, an `m` is typed like any letter, Backspace widens the filter again, a word no hint holds shows nothing, and Escape leaves with the filter gone.
     #[test]
     fn typing_in_meta_filters_the_hints() {
         let mut r = AppRenderer::new();
-        dispatch_key(&mut r, Some(Keycode::M), no_mod());
+        dispatch_key(&mut r, Some(Keycode::M), ctrl());
         assert_eq!(r.coordinate, Coordinate::Meta);
         let all = r.active_list_len();
         assert!(all > 1, "meta lists the keys: {all}");
 
         crate::handlers::handle_input(&mut r, "m");
-        assert!(
-            r.input_buffer.is_empty(),
-            "the m that opened meta is not typed"
+        assert_eq!(
+            r.input_buffer, "m",
+            "Ctrl+M types nothing, so this is the first"
         );
+        dispatch_key(&mut r, Some(Keycode::Backspace), no_mod());
+        assert!(r.input_buffer.is_empty());
 
         dispatch_key(&mut r, Some(Keycode::F), ctrl());
         assert_eq!(r.coordinate, Coordinate::Meta, "no Ctrl+F in meta");
@@ -4163,7 +4221,7 @@ mod tests {
         assert_eq!(r.coordinate, Coordinate::General);
         assert!(r.input_buffer.is_empty(), "the filter is gone");
 
-        dispatch_key(&mut r, Some(Keycode::M), no_mod());
+        dispatch_key(&mut r, Some(Keycode::M), ctrl());
         assert_eq!(r.active_list_len(), all, "meta opens unfiltered");
     }
 

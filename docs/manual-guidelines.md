@@ -32,6 +32,21 @@ manual. Neither should grow into the other.
   the tutorial.
 - The list is built by `list::build_manual_list` and reads `ManualText::line`.
 
+## The modes manual
+
+Ctrl+Shift+M opens a second list of the same kind (`Coordinate::ModesManual`, which
+reads, searches and scrolls with the manual's own code). It has one line for each
+mode, and opens on the mode the reader came from, also out of a field being typed in.
+
+- Its lines are `modes-manual-<mode>` in `locales/<lang>.ftl`, one for each id in
+  `app_state::MODES_MANUAL`, in that order: the modes met first come first.
+- An embedder that lacks some modes names the ones it has in
+  `AppRenderer::modes_manual`. The login screen leaves out tabs and the terminal.
+- A line starts with the name of the mode as the screen says it, then how to get in,
+  what to do there, and how to get out. The rules below hold for it too.
+- A new mode needs a line in the same change. `help_text::check_modes_manual` and a
+  test fail on a mode without one, in any language.
+
 ## The rules
 
 ### 1. It is read from the top, line by line
@@ -81,7 +96,7 @@ same number. A missing key shows as an empty row.
 Update the manual, in the same change, whenever any of these change:
 
 - what a key does, or which mode it works in
-- a mode, its name, or how it is entered or left
+- a mode, its name, or how it is entered or left (its line in the modes manual too)
 - an element type, its mark in the list prefix (`-c`, `-cl`, `-l`, `-v` and so on), or
   how it is used
 - what is said or shown after an action the manual describes

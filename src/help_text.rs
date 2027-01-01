@@ -99,6 +99,34 @@ pub fn check_manual(ftl: &str, prefix: &str, lines: usize) -> Result<(), String>
     }
 }
 
+/// Check a modes manual in one locale file: every one of `modes` has a line
+/// (`modes-manual-<id>`) and a name (`mode-<id>`), no line is empty, and none breaks the
+/// prose rule ([`prose_fault`]). The error lists every fault found.
+pub fn check_modes_manual(ftl: &str, modes: &[&str]) -> Result<(), String> {
+    let msgs = messages(ftl);
+    let value = |key: &str| msgs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+    let mut faults: Vec<String> = Vec::new();
+    for mode in modes {
+        if value(&format!("mode-{mode}")).is_none() {
+            faults.push(format!("mode-{mode} is missing"));
+        }
+        let key = format!("modes-manual-{mode}");
+        match value(&key) {
+            None | Some("") => faults.push(format!("{key} is missing")),
+            Some(line) => {
+                if let Some(fault) = prose_fault(line) {
+                    faults.push(format!("{key} has {fault}"));
+                }
+            }
+        }
+    }
+    if faults.is_empty() {
+        Ok(())
+    } else {
+        Err(faults.join(", "))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,5 +181,32 @@ mod tests {
                 panic!("{locale}.ftl:\n{faults}");
             }
         }
+    }
+
+    /// The modes manual has every mode there is, and a line for each in every language. A
+    /// new [`Coordinate`](crate::app_state::Coordinate) fails here until it has one.
+    #[test]
+    fn every_mode_has_a_line_in_every_locale_file() {
+        use crate::app_state::{Coordinate, MODES_MANUAL};
+        for mode in Coordinate::ALL {
+            assert!(
+                mode == Coordinate::Normal || MODES_MANUAL.contains(&mode.id()),
+                "{mode:?} is not in the modes manual"
+            );
+        }
+        for (locale, ftl) in LOCALES {
+            if let Err(faults) = check_modes_manual(ftl, MODES_MANUAL) {
+                panic!("{locale}.ftl:\n{faults}");
+            }
+        }
+    }
+
+    #[test]
+    fn check_modes_manual_finds_a_missing_line_and_a_fault() {
+        let ftl = "mode-a = a mode\nmodes-manual-a = A mode; it is.\nmode-b = b mode\n";
+        let err = check_modes_manual(ftl, &["a", "b", "c"]).unwrap_err();
+        assert!(err.contains("modes-manual-a has a semicolon"), "{err}");
+        assert!(err.contains("modes-manual-b is missing"), "{err}");
+        assert!(err.contains("mode-c is missing"), "{err}");
     }
 }

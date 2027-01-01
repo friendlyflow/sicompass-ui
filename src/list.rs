@@ -53,15 +53,15 @@ fn follow_cursor(renderer: &mut AppRenderer, from: &IdArray) -> bool {
     {
         return false;
     }
-    renderer.list_index = renderer.current_id.last().unwrap_or(0);
+    renderer.sync_list_index_from_current_id();
     renderer.error_message.clear();
     renderer.coordinate = crate::handlers::rest_coordinate(renderer);
     true
 }
 
 /// Whether `total_list` holds the level the cursor is on as the tree has it now, so it
-/// need not be built again. It is as long as the level, and its ends, the cursor's row
-/// and `also` are still what the level says.
+/// need not be built again. It is as long as the level (less the meta, when that is
+/// hidden), and its ends, the cursor's row and `also` are still what the level says.
 fn holds_current_layer(renderer: &mut AppRenderer, also: &IdArray) -> bool {
     if !renderer.list_is_level
         || renderer.pending_file_browser_open
@@ -77,13 +77,13 @@ fn holds_current_layer(renderer: &mut AppRenderer, also: &IdArray) -> bool {
     let Some(rows) = get_ffon_at_id(&renderer.ffon, &renderer.current_id) else {
         return false;
     };
+    let hidden = crate::meta::hidden_at(renderer);
     let shows = |id: &IdArray| {
         let Some(at) = id.last() else {
             return false;
         };
-        renderer
-            .total_list
-            .get(at)
+        crate::meta::row_of(renderer, at)
+            .and_then(|row| renderer.total_list.get(row))
             .zip(rows.get(at))
             .is_some_and(|(row, elem)| {
                 row.id == *id
@@ -101,12 +101,14 @@ fn holds_current_layer(renderer: &mut AppRenderer, also: &IdArray) -> bool {
         id.set_last(at);
         id
     };
-    !rows.is_empty()
-        && renderer.total_list.len() == rows.len()
+    let first = crate::meta::shown_place(renderer, 0, rows.len(), true);
+    let last = (rows.len().checked_sub(1))
+        .and_then(|last| crate::meta::shown_place(renderer, last, rows.len(), false));
+    renderer.total_list.len() + usize::from(hidden.is_some()) == rows.len()
         && shows(&renderer.current_id)
         && shows(also)
-        && shows(&end(0))
-        && shows(&end(rows.len() - 1))
+        && first.is_some_and(|at| shows(&end(at)))
+        && last.is_some_and(|at| shows(&end(at)))
 }
 
 /// The rows of the level the cursor is on, put aside while scroll mode shows the levels
@@ -168,7 +170,7 @@ pub(crate) fn show_current_layer(renderer: &mut AppRenderer) {
     if renderer.coordinate.is_general() {
         renderer.coordinate = crate::handlers::rest_coordinate(renderer);
     }
-    renderer.list_index = at.last().unwrap_or(0);
+    renderer.sync_list_index_from_current_id();
 }
 
 /// Read the labels of these rows of the level from the tree again, in place.
@@ -176,12 +178,12 @@ pub(crate) fn relabel(renderer: &mut AppRenderer, rows: &[usize]) {
     let scope = markup_scope(renderer);
     let parent_has_radio = check_parent_has_radio(renderer);
     for &at in rows {
-        let Some(i) = renderer
-            .total_list
-            .get(at)
-            .filter(|row| row.id.last() == Some(at))
-            .map(|_| at)
-        else {
+        let Some(i) = crate::meta::row_of(renderer, at).filter(|&i| {
+            renderer
+                .total_list
+                .get(i)
+                .is_some_and(|row| row.id.last() == Some(at))
+        }) else {
             continue;
         };
         let id = renderer.total_list[i].id.clone();
@@ -200,7 +202,11 @@ pub(crate) fn search_current_layer(renderer: &mut AppRenderer) {
     let at = renderer.current_id.clone();
     if !renderer.search_in_manual && holds_current_layer(renderer, &at) {
         renderer.error_message.clear();
-        renderer.list_index = at.last().unwrap_or(0);
+        // By the whole list: the rows left of the last search are about to go.
+        renderer.list_index = at
+            .last()
+            .and_then(|at| crate::meta::row_of(renderer, at))
+            .unwrap_or(0);
         populate_list_current_layer(renderer, &search);
         return;
     }
@@ -443,6 +449,8 @@ pub(crate) struct MarkupScope {
     documents: Vec<IdArray>,
     /// The rows are what is in the trash, which say more than a name.
     trash: bool,
+    /// The meta of a list is left out of it.
+    hides_meta: bool,
 }
 
 impl MarkupScope {
@@ -462,8 +470,12 @@ impl MarkupScope {
     }
 
     /// A `<style>` row is no row at all. The list the cursor is on has already lost
-    /// its own, but a walk over the levels below meets them.
+    /// its own, but a walk over the levels below meets them. A hidden meta is a row, with
+    /// all there is in it, but not one on screen.
     fn hides(&self, id: &IdArray, elem: &FfonElement) -> bool {
+        if self.hides_meta && id.last().is_some_and(|at| crate::meta::is_meta(at, elem)) {
+            return true;
+        }
         matches!(elem, FfonElement::Str(s) if sicompass_sdk::markup::style_sheet(s).is_some())
             && self.covers(id)
     }
@@ -579,6 +591,7 @@ pub(crate) fn markup_scope(r: &mut AppRenderer) -> MarkupScope {
         providers: r.providers.iter().map(|p| p.markup()).collect(),
         documents,
         trash: false,
+        hides_meta: !r.meta_shown,
     }
 }
 
@@ -743,10 +756,15 @@ pub fn create_list_current_layer(renderer: &mut AppRenderer) {
     let mut items: Vec<RenderListItem> = Vec::with_capacity(ffon_slice.len());
 
     let filter_json = renderer.pending_file_browser_open;
+    let mut hides_meta = false;
 
     for (i, elem) in ffon_slice.iter().enumerate() {
         // In the Ctrl+O open flow, hide non-.json files (directories still shown).
         if filter_json && open_flow_hides(elem) {
+            continue;
+        }
+        if scope.hides_meta && crate::meta::is_meta(i, elem) {
+            hides_meta = true;
             continue;
         }
 
@@ -781,13 +799,14 @@ pub fn create_list_current_layer(renderer: &mut AppRenderer) {
         .position(|item| item.id.last() == Some(selected_raw))
     {
         Some(pos) => renderer.list_index = pos,
-        None if filter_json => {
-            // The cursor is parked on an entry this rebuild hid. Prefer the
+        None if filter_json || hides_meta => {
+            // The cursor is parked on an entry this rebuild hid (the meta when its list is
+            // entered, a file the dialog does not open). Prefer the
             // next visible entry below, else the nearest above. Deliberately
             // direction-agnostic: the arrow handlers own direction (they move
-            // `list_index` and derive `current_id` from it), so this only
-            // catches the direction-less entry points — opening the dialog,
-            // Right into a subdirectory, a provider refresh. If nothing is
+            // `list_index` and derive `current_id` from it, or step over the meta),
+            // so this only catches the direction-less entry points: opening the
+            // dialog, Right into a list, a provider refresh. If nothing is
             // visible at all, `current_id` stays put and `handle_enter_general`
             // reports the empty folder.
             let pos = items
@@ -804,7 +823,7 @@ pub fn create_list_current_layer(renderer: &mut AppRenderer) {
                 renderer.current_id.set_last(raw);
             }
         }
-        // Outside the open flow `items` is 1:1 with the raw indices, so this
+        // Otherwise `items` is 1:1 with the raw indices, so this
         // only fires when `current_id` is out of range. Leave `current_id`
         // alone — normal navigation owns it.
         None => renderer.list_index = 0,
@@ -1298,6 +1317,10 @@ pub(crate) fn replace_tag(text: &str, tag: &str, with: &str) -> String {
 /// markup, so reading the row as markup would keep them as text: on screen in a row of
 /// boxes, in a link's name, and counted in where every style run starts.
 pub(crate) fn without_toggle_tags(row: &str) -> std::borrow::Cow<'_, str> {
+    // Nor is the mark of a meta row.
+    if tags::has_meta(row) {
+        return tags::strip_display(row).into();
+    }
     if !row.contains("<checkbox") && !row.contains("<checked>") {
         return row.into();
     }
@@ -2358,23 +2381,34 @@ fn build_meta_list(renderer: &mut AppRenderer) {
 
 /// How many lines the beginner's manual has: `manual-01` to `manual-NN` in the locale
 /// files, in the order they are read.
-pub const MANUAL_LINES: usize = 31;
+pub const MANUAL_LINES: usize = 33;
 
 /// The Fluent key prefix of the application's beginner's manual: `manual-01` and on.
 pub const MANUAL_PREFIX: &str = "manual";
 
-/// Build the list for `Coordinate::Manual`: the beginner's manual, a dash row to a line.
-/// The lines are the embedder's (`AppRenderer::manual`).
+/// Build the list for `Coordinate::Manual`: the manual that is open, a dash row to a line.
+/// The lines are the embedder's (`AppRenderer::manual`, `AppRenderer::modes_manual`).
 fn build_manual_list(renderer: &mut AppRenderer) {
     renderer.list_index = 0;
-    let manual = renderer.manual;
-    renderer.total_list = (1..=manual.lines)
-        .map(|n| {
+    let lines: Vec<String> = if renderer.manual_open == Coordinate::ModesManual {
+        renderer
+            .modes_manual
+            .iter()
+            .map(|mode| crate::app_state::modes_manual_line(mode))
+            .collect()
+    } else {
+        let manual = renderer.manual;
+        (1..=manual.lines).map(|n| manual.line(n)).collect()
+    };
+    renderer.total_list = lines
+        .into_iter()
+        .enumerate()
+        .map(|(at, line)| {
             let mut id = IdArray::new();
-            id.push(n - 1);
+            id.push(at);
             RenderListItem {
                 id,
-                label: format!("- {}", manual.line(n)),
+                label: format!("- {line}"),
                 data: None,
                 nav_path: None,
                 ext_prefix: None,
@@ -2596,6 +2630,7 @@ mod tests {
                     providers: vec![markup],
                     documents: Vec::new(),
                     trash: false,
+                    hides_meta: false,
                 };
                 for elem in [FfonElement::new_str(text), FfonElement::new_obj(text)] {
                     for radio in [false, true] {
