@@ -9624,12 +9624,10 @@ pub(crate) fn persist_tabs(r: &mut AppRenderer) {
     }
 }
 
-/// Provider display_name for the active tab, truncated to 10 chars; "—" if none.
+/// Provider display_name for the active tab, truncated to 20 chars; "—" if none.
 fn active_tab_label(r: &AppRenderer) -> String {
-    r.current_id
-        .get(0)
-        .and_then(|i| r.providers.get(i))
-        .map(|p| p.display_name().chars().take(20).collect::<String>())
+    r.program_name()
+        .map(|name| name.chars().take(20).collect::<String>())
         .unwrap_or_else(|| "—".to_string())
 }
 

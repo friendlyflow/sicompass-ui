@@ -290,3 +290,21 @@ fn a_manual_line_with_no_text_reads_empty_not_its_key() {
     };
     assert_eq!(manual.line(1), "");
 }
+
+// ---- The window title ------------------------------------------------------
+
+/// A screen reader reads the title out in the desktop's window list, so it is only the
+/// program: no mode, no path and no selected row.
+#[test]
+fn the_window_title_is_only_the_program() {
+    let (mut r, _) = renderer(false);
+    for at in [id(&[0]), id(&[0, PASSWORD_ROW]), id(&[0, 0, 0])] {
+        r.current_id = at;
+        list::create_list_current_layer(&mut r);
+        for c in Coordinate::ALL {
+            r.coordinate = c;
+            assert_eq!(view::window_title(&r), "sicompass - Sign in");
+        }
+    }
+    assert_eq!(view::window_title(&AppRenderer::new()), "sicompass");
+}

@@ -118,7 +118,7 @@ hint-ctrl-x-cut = Ctrl+X Cut
 hint-ctrl-z-undo = Ctrl+Z Undo
 
 # Coordinate (input-mode) display names — spoken by the screen reader on
-# every mode switch and shown in the header status line + window title.
+# every mode switch and shown in the header status line.
 mode-general = general mode
 mode-insert = insert mode
 mode-normal = normal mode

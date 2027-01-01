@@ -18,7 +18,8 @@ use std::time::Instant;
 pub const MAX_FRAMES_IN_FLIGHT: usize = 2;
 pub const WINDOW_TITLE: &str = "sicompass";
 
-/// The title the window actually carries.
+/// The title the window opens with. The main loop replaces it with "sicompass -
+/// <program>" (`view::window_title`).
 ///
 /// A debug build keeps its config, state, data and cache in a separate tree
 /// from an installed release build (see `sicompass_sdk::platform::app_dir_name`),
@@ -398,8 +399,8 @@ impl Coordinate {
 
     /// Stable English identifier — used in logs (`tracing::debug!`) and
     /// internal tracing where translation would hurt grep-ability. For
-    /// user-facing UI (screen-reader announcements, header status line,
-    /// window title) use [`Coordinate::display_label`] instead.
+    /// user-facing UI (screen-reader announcements, header status line) use
+    /// [`Coordinate::display_label`] instead.
     ///
     /// The literals stay label-shaped because this is `display_label`'s
     /// fallback when no bundle is registered.
@@ -434,7 +435,7 @@ impl Coordinate {
     }
 
     /// Localized mode name for user-facing surfaces (screen reader, header
-    /// status line, window title). Resolves through the SDK localizer with
+    /// status line). Resolves through the SDK localizer with
     /// `mode-<id>` keys; falls back to the English `as_str()` literal if no
     /// translation is registered.
     pub fn display_label(self) -> String {
@@ -2489,8 +2490,7 @@ impl AppRenderer {
         self.pending_announcement = Some(format!("{text}{sentinel}"));
     }
 
-    /// User-facing mode label for the header, window title, and spoken mode
-    /// change. Identical to [`Coordinate::display_label`] except for the one
+    /// User-facing mode label for the header and the spoken mode change. Identical to [`Coordinate::display_label`] except for the one
     /// thing that reuses `Coordinate::Command` machinery without being a colon
     /// command palette: the window-controls palette (`c`), reported as
     /// "controls". It is keyed off `CommandPhase` rather than the coordinate, so
@@ -2500,8 +2500,8 @@ impl AppRenderer {
     /// reason — the *same* key opens it and the ordinary palette depending on
     /// what is on screen, so without a distinct label there is no way to tell by
     /// ear which one answered. It now has its own coordinate
-    /// (`Coordinate::SecondCommand`) and so needs no special case. The header,
-    /// the window title and the Ctrl+W focus announcement all route through here.
+    /// (`Coordinate::SecondCommand`) and so needs no special case. The header and
+    /// the Ctrl+W focus announcement both route through here.
     pub(crate) fn mode_display_label(&self) -> String {
         if self.coordinate == Coordinate::Command && self.current_command == CommandPhase::Controls
         {
@@ -2543,6 +2543,12 @@ impl AppRenderer {
             crate::meta::row_of(self, last_id).unwrap_or(0) + 1
         };
         format!("{mode}, layer: {depth} list: {position}/{total}")
+    }
+
+    /// The name of the program the cursor is in, or on in the list of programs.
+    pub(crate) fn program_name(&self) -> Option<String> {
+        let provider = self.providers.get(self.current_id.get(0)?)?;
+        Some(provider.display_name()).filter(|name| !name.is_empty())
     }
 
     /// The shallowest depth the cursor's list can be at: 1, the list of

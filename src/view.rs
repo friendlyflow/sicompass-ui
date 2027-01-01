@@ -1,10 +1,10 @@
 //! Main event loop — mirrors `mainLoop()` / `updateView()` in `view.c`.
 //!
-//! Routes SDL events to key handlers, updates the window title with
-//! navigation state, and drives the Vulkan render loop.
+//! Routes SDL events to key handlers, keeps the program's name in the window
+//! title, and drives the Vulkan render loop.
 
 use crate::app_state::{
-    AppRenderer, AppState, CommandPhase, Coordinate, History, Task, WindowAction,
+    AppRenderer, AppState, CommandPhase, Coordinate, History, Task, WINDOW_TITLE, WindowAction,
 };
 use crate::handlers;
 use crate::layout::ListItem;
@@ -6162,56 +6162,19 @@ fn handle_keydown(app: &mut AppState, keycode: Option<Keycode>, keymod: Mod) {
 // ---------------------------------------------------------------------------
 
 fn update_window_title(app: &mut AppState) {
-    let r = &app.renderer;
-    let mode = r.mode_display_label();
-    let path = build_display_path(r);
-
-    let selected = r
-        .current_list_item()
-        .map(|item| item.label.as_str())
-        .unwrap_or("");
-    let selected_short: String = selected.chars().take(50).collect();
-
-    let title = if selected_short.is_empty() {
-        format!("sicompass [{mode}] {path}")
-    } else {
-        format!("sicompass [{mode}] {path}  »  {selected_short}")
-    };
-
-    let _ = app.window.set_title(&title);
+    let _ = app.window.set_title(&window_title(&app.renderer));
     app.renderer.needs_redraw = false;
 }
 
-fn build_display_path(r: &crate::app_state::AppRenderer) -> String {
-    let depth = r.current_id.depth();
-    if depth == 0 {
-        return "/".to_owned();
-    }
-
-    let mut parts = Vec::new();
-    let mut current = r.ffon.as_slice();
-
-    for d in 0..depth {
-        let idx = r.current_id.get(d).unwrap_or(0);
-        match current.get(idx) {
-            Some(sicompass_sdk::ffon::FfonElement::Obj(obj)) => {
-                let name: String = obj.key.chars().take(24).collect();
-                parts.push(name);
-                current = &obj.children;
-            }
-            Some(sicompass_sdk::ffon::FfonElement::Str(s)) => {
-                let name: String = s.chars().take(24).collect();
-                parts.push(name);
-                break;
-            }
-            None => break,
-        }
-    }
-
-    if parts.is_empty() {
-        "/".to_owned()
-    } else {
-        parts.join(" / ")
+/// "sicompass - <program>", with the name of the program the cursor is in.
+///
+/// Nothing more: the desktop shows it in its window list (the Super or Windows
+/// key, Mission Control), where a screen reader reads all of it out. The mode
+/// and the place in the program are the header's and Ctrl+W's.
+pub(crate) fn window_title(r: &AppRenderer) -> String {
+    match r.program_name() {
+        Some(name) => format!("{WINDOW_TITLE} - {name}"),
+        None => WINDOW_TITLE.to_owned(),
     }
 }
 
