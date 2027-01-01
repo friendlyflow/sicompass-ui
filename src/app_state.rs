@@ -2633,8 +2633,10 @@ impl AppRenderer {
         match self.coordinate.base() {
             Coordinate::SimpleSearch | Coordinate::VisualList => !self.search_string.is_empty(),
             Coordinate::ExtendedSearch => !self.input_buffer.is_empty(),
-            // Meta mode's typed filter over its hints.
-            Coordinate::Meta | Coordinate::Paste => !self.input_buffer.is_empty(),
+            // The typed filter over the keys, the cuts and copies, and the tabs.
+            Coordinate::Meta | Coordinate::Paste | Coordinate::TabSwitcher => {
+                !self.input_buffer.is_empty()
+            }
             // A line being written filters like a search (`list::filter_compose`).
             Coordinate::Command if self.current_command == CommandPhase::Compose => {
                 !self.input_buffer.is_empty()

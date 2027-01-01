@@ -14,8 +14,9 @@ use sdl3::keyboard::{Keycode, Mod};
 use sdl3::mouse::MouseButton;
 use tracing;
 
-/// The beginner's manual is what the list shows: the manual itself, a search over
-/// its lines, or scroll mode reading it as one page. Its rows are not the
+/// The list shows rows of the app's own: the beginner's manual (itself, a search over
+/// its lines, or scroll mode reading it as one page), the keys, the timeline, the tabs,
+/// the cuts and copies, or the answers to a question. They are not the
 /// provider's, so a provider refresh must not rebuild them or restore the cursor
 /// through them (a manual row's id is one level deep, and would replace the
 /// cursor's real place in the provider's tree).
@@ -24,15 +25,38 @@ pub(crate) fn manual_on_screen(r: &AppRenderer) -> bool {
     // set when scroll mode starts and never cleared.
     match r.coordinate.base() {
         Coordinate::Manual => true,
-        // Meta mode's hints are not the provider's rows either, and a rebuild would
-        // drop the typed filter.
-        Coordinate::Meta => true,
+        // A rebuild would drop what was typed to narrow these down, and move the cursor.
+        Coordinate::Meta
+        | Coordinate::TimelineView
+        | Coordinate::TabSwitcher
+        | Coordinate::Paste => true,
         // Nor are the answers to a question.
         Coordinate::ConfirmCloseTab => true,
         Coordinate::SimpleSearch | Coordinate::ExtendedSearch => r.search_in_manual,
         Coordinate::Scroll | Coordinate::ScrollSearch => r.manual_scroll,
         _ => false,
     }
+}
+
+/// What the line under the header starts with where something is typed on it. Every search
+/// says the same. A line being written for a prompt is not one.
+pub(crate) fn search_line_label(r: &AppRenderer) -> &'static str {
+    if handlers::in_compose(r) {
+        "insert: "
+    } else {
+        "search: "
+    }
+}
+
+/// Whether the line under the header names the parent of the list. The top list has none,
+/// nor has a single page (`AppRenderer::single_page`), and the manuals and the timeline are
+/// lists of their own, not what the cursor's place in the tree holds.
+pub(crate) fn has_parent_line(r: &AppRenderer) -> bool {
+    r.current_id.depth() > r.top_depth()
+        && !matches!(
+            r.coordinate.base(),
+            Coordinate::Manual | Coordinate::TimelineView
+        )
 }
 
 /// The active provider's `tick` had news: re-read its directory and rebuild the list, with
@@ -2001,29 +2025,20 @@ fn update_view(app: &mut AppState) {
             | Coordinate::InputSearch
     ) {
         let (prefix, text) = match app.renderer.coordinate {
-            // Both second colon layers are `SecondCommand`, so the prefix is
-            // chosen by which one is open, not by the coordinate: a line being
-            // written for a prompt reads "insert: ", the git client's palette,
-            // which runs a command, "search: ". Both labels are 8 bytes, so
-            // `search_pin_len` below needs no new arm.
-            Coordinate::SecondCommand => {
-                let prefix = if handlers::in_compose(&app.renderer) {
-                    "insert: "
-                } else {
-                    "search: "
-                };
-                (prefix, app.renderer.input_buffer.as_str())
-            }
-            Coordinate::Command => ("search: ", app.renderer.input_buffer.as_str()),
-            Coordinate::ExtendedSearch => ("ext search: ", app.renderer.input_buffer.as_str()),
-            Coordinate::TabSwitcher => ("switch tab: ", app.renderer.input_buffer.as_str()),
-            Coordinate::Paste => ("search: ", app.renderer.input_buffer.as_str()),
-            Coordinate::Meta => ("search: ", app.renderer.input_buffer.as_str()),
             // Letters are keys in visual mode: only what its search left the list narrowed
             // by is shown, and `f` is where it is typed.
             Coordinate::VisualList if app.renderer.search_string.is_empty() => ("", ""),
-            // SimpleSearch, Goto and InputSearch type into `search_string`.
-            _ => ("search: ", app.renderer.search_string.as_str()),
+            Coordinate::SimpleSearch
+            | Coordinate::Goto
+            | Coordinate::VisualList
+            | Coordinate::InputSearch => (
+                search_line_label(&app.renderer),
+                app.renderer.search_string.as_str(),
+            ),
+            _ => (
+                search_line_label(&app.renderer),
+                app.renderer.input_buffer.as_str(),
+            ),
         };
         // Tab (SimpleSearch) and Ctrl-F (ExtendedSearch) append a result count,
         // matching the `[N items]` readout shown by scroll-mode searches; the
@@ -2064,11 +2079,10 @@ fn update_view(app: &mut AppState) {
     } else {
         None
     };
-    // The `search: ` / `ext search: ` label is pinned: it stays visible while
-    // an overlong query elides from the front. Byte length of that label.
+    // The label is pinned: it stays visible while an overlong query elides from the
+    // front. Byte length of that label.
     let search_pin_len = match app.renderer.coordinate {
         Coordinate::VisualList if app.renderer.search_string.is_empty() => 0,
-        // `"insert: "` (SecondCommand) is the same 8 bytes as `"search: "`.
         Coordinate::Command
         | Coordinate::SecondCommand
         | Coordinate::SimpleSearch
@@ -2076,9 +2090,9 @@ fn update_view(app: &mut AppState) {
         | Coordinate::Meta
         | Coordinate::Paste
         | Coordinate::VisualList
-        | Coordinate::InputSearch => "search: ".len(),
-        Coordinate::ExtendedSearch => "ext search: ".len(),
-        Coordinate::TabSwitcher => "switch tab: ".len(),
+        | Coordinate::InputSearch
+        | Coordinate::ExtendedSearch
+        | Coordinate::TabSwitcher => search_line_label(&app.renderer).len(),
         // No editable query (e.g. the ConfirmCloseTab prompt): pin nothing.
         _ => 0,
     };
@@ -2094,11 +2108,7 @@ fn update_view(app: &mut AppState) {
     //
     // The text itself is `list::parent_line_text`, which the speech for entering
     // a list reads too.
-    // The beginner's manual is a list of its own, with no parent, and so is a
-    // single page (`AppRenderer::single_page`).
-    let parent_info: ParentInfo = if app.renderer.current_id.depth() > app.renderer.top_depth()
-        && app.renderer.coordinate.base() != Coordinate::Manual
-    {
+    let parent_info: ParentInfo = if has_parent_line(&app.renderer) {
         let mut parent_id = app.renderer.current_id.clone();
         parent_id.pop();
         let parent_idx = parent_id.last();
@@ -3693,13 +3703,7 @@ fn update_view(app: &mut AppState) {
         let (base_x, base_y) = if in_insert_mode {
             (captured_elem_x, captured_elem_y - ascender * scale)
         } else {
-            let prefix = match app.renderer.coordinate {
-                Coordinate::ExtendedSearch => "ext search: ",
-                // Must match the prefix actually drawn on the search line
-                // above, or the selection rect sits a prefix-width off.
-                Coordinate::SecondCommand if handlers::in_compose(&app.renderer) => "insert: ",
-                _ => "search: ",
-            };
+            let prefix = search_line_label(&app.renderer);
             let pfx_w = app
                 .font_renderer
                 .as_ref()

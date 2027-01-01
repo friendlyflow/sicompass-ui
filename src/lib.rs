@@ -82,6 +82,8 @@ mod meta_tests;
 #[cfg(test)]
 mod pointer_tests;
 #[cfg(test)]
+mod search_line_tests;
+#[cfg(test)]
 mod single_page_tests;
 #[cfg(test)]
 mod trash_tests;

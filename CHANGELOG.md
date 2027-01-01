@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The line you type on says `search:` in every search. It was `switch tab:` in the tab switcher and `ext search:` in Ctrl+F.
+- The timeline (`z`) has nothing on the line under the header. It named the parent of the list it was opened over.
+- A word that no tab has shows an empty list in the tab switcher, and Enter then only closes it. It showed every tab, and Enter opened a new one.
+- What was typed in the tab switcher and in paste mode stays when a program has news in the background, and the cursor stays on its row there and in the timeline.
 - `m` in general mode shows or hides the meta of every list: the row a program marks with `<meta>` (plugin protocol 1.11) for what belongs to the whole list, such as its hash, its sync or a page size. It is hidden at first, and the choice is remembered through `HostHooks::read_meta_shown` and `write_meta_shown`. Pressed inside the meta it goes back to the top of the list, and where a list has none it says so.
 - Meta mode, the list of keys, moved from `m` to Ctrl+M.
 - Ctrl+Shift+M opens the modes manual, one line for each mode, on the mode you were in. It works while you type too. An embedder names the modes it has in `AppRenderer::modes_manual`.
